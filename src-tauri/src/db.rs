@@ -78,6 +78,9 @@ pub struct Prompt {
     pub media: Vec<MediaEntry>,
     pub note_count: i64,
     pub duration_ms: Option<i64>,
+    /// Size of the saved file on disk (0 if it is gone)
+    #[serde(default)]
+    pub bytes: u64,
 }
 
 pub fn open(path: &Path) -> Res<Connection> {

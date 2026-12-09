@@ -1,0 +1,63 @@
+// The real backend: Tauri commands in src-tauri/src/lib.rs.
+import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
+import { startDrag } from "@crabnebula/tauri-plugin-drag";
+import type { Backend, Notice, UpdateProgress } from "./types";
+
+let dragIcon: Promise<string> | null = null;
+
+export const tauriBackend: Backend = {
+  listProjects: () => invoke("list_projects"),
+  projectSummaries: () => invoke("project_summaries"),
+  createProject: (name, icon) => invoke("create_project", { name, icon }),
+  updateProject: (id, patch) => invoke("update_project", { id, patch }),
+  listItems: (projectId) => invoke("list_items", { projectId }),
+  addNote: (projectId, text, attachmentIds) =>
+    invoke("add_note", { projectId, text, attachmentIds }),
+  updateNote: (id, text) => invoke("update_note", { id, text }),
+  deleteNotes: (ids) => invoke("delete_notes", { ids }),
+  saveAttachment: async (file) =>
+    invoke("save_attachment", new Uint8Array(await file.arrayBuffer()), {
+      headers: { "x-name": encodeURIComponent(file.name || "pasted.png") },
+    }),
+  discardAttachment: (id) => invoke("discard_attachment", { id }),
+  saveAttachmentCopy: (id) => invoke("save_attachment_copy", { id }),
+  promptPlan: (projectId) => invoke("prompt_plan", { projectId }),
+  buildPrompt: (projectId) => invoke("build_prompt", { projectId }),
+  listPrompts: () => invoke("list_prompts"),
+  copyPrompt: (id) => invoke("copy_prompt", { id }),
+  copyFiles: (paths) => invoke("copy_files", { paths }),
+  setPromptPinned: (id, pinned) => invoke("set_prompt_pinned", { id, pinned }),
+  deletePrompt: (id) => invoke("delete_prompt", { id }),
+  getSettings: () => invoke("get_settings"),
+  saveSettings: (value) => invoke("save_settings", { value }),
+  copyText: (text) => writeText(text),
+  openPath: (path) => openPath(path),
+  revealPath: (path) => revealItemInDir(path),
+  startDrag: async (paths) => {
+    dragIcon ??= invoke<string>("drag_icon_path");
+    await startDrag({ item: paths, icon: await dragIcon });
+  },
+  fileUrl: (path) => convertFileSrc(path),
+  window: {
+    minimize: () => void getCurrentWindow().minimize(),
+    toggleMaximize: () => void getCurrentWindow().toggleMaximize(),
+    close: () => void getCurrentWindow().close(),
+    startDragging: () => void getCurrentWindow().startDragging(),
+  },
+  update: {
+    status: () => invoke("update_status"),
+    check: () => invoke("update_check"),
+    start: () => invoke("update_start"),
+    cancel: () => invoke("update_cancel"),
+    dismiss: () => invoke("update_dismiss"),
+    ready: () => invoke("app_ready"),
+    onProgress: (f) =>
+      void listen<UpdateProgress>("update-progress", (e) => f(e.payload)),
+    onFailed: (f) => void listen<Notice>("update-failed", (e) => f(e.payload)),
+    onCancelled: (f) => void listen("update-cancelled", () => f()),
+  },
+};

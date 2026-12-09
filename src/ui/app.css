@@ -1,0 +1,50 @@
+/* Additions to styles.css (which is the approved prototype CSS, kept as is). */
+
+/* Window controls: the app has no system title bar */
+.corner {
+  gap: var(--space-3);
+  top: 10px;
+  right: 8px;
+}
+.wctl {
+  display: flex;
+  gap: 2px;
+}
+.wctl button {
+  width: 36px;
+  height: 30px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition:
+    background var(--micro) var(--ease),
+    color var(--micro) var(--ease);
+}
+.wctl button:hover {
+  background: var(--surface-raised);
+  color: var(--text);
+}
+.wctl button.close:hover {
+  background: var(--danger);
+  color: var(--on-accent);
+}
+.chd {
+  padding-right: 190px;
+}
+.pop {
+  right: 118px;
+}
+
+/* Selection bar sits over the composer */
+.chat {
+  position: relative;
+}
+
+/* The demo toggle from the prototype is not part of the app */
+.demo {
+  display: none;
+}

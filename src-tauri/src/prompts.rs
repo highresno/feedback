@@ -202,6 +202,7 @@ pub fn build(c: &mut Connection, project_id: &str, folder: &Path) -> Res<Prompt>
         media: entries,
         note_count: notes.len() as i64,
         duration_ms: None,
+        bytes: file_size(&path.to_string_lossy()),
     };
     let tx = c.transaction().map_err(err)?;
     tx.execute(
@@ -239,7 +240,16 @@ fn prompt_row(r: &rusqlite::Row) -> rusqlite::Result<Prompt> {
         media: serde_json::from_str(&media_json).unwrap_or_default(),
         note_count: r.get(10)?,
         duration_ms: r.get(11)?,
+        bytes: 0,
     })
+    .map(|mut p| {
+        p.bytes = file_size(&p.path);
+        p
+    })
+}
+
+fn file_size(path: &str) -> u64 {
+    std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
 }
 const PROMPT_COLS: &str =
     "id,project_id,project_name,name,kind,created_at,pinned,path,markdown,media_json,note_count,duration_ms";

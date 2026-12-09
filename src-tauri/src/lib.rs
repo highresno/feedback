@@ -166,6 +166,15 @@ fn copy_prompt(app: tauri::AppHandle, s: S, id: String) -> Res<()> {
 fn copy_files(paths: Vec<String>) -> Res<()> {
     platform::copy_files(&paths)
 }
+/// A small picture shown under the cursor while a prompt file is dragged out of the app.
+#[tauri::command]
+fn drag_icon_path() -> Res<String> {
+    let p = paths::state_dir().join("drag-icon.png");
+    if !p.exists() {
+        std::fs::write(&p, include_bytes!("../icons/64x64.png")).map_err(db::err)?;
+    }
+    Ok(p.to_string_lossy().into_owned())
+}
 #[tauri::command]
 fn set_prompt_pinned(s: S, id: String, pinned: bool) -> Res<Prompt> {
     with(&s, |c| prompts::set_pinned(c, &id, pinned))
@@ -294,6 +303,7 @@ pub fn run() {
             list_prompts,
             copy_prompt,
             copy_files,
+            drag_icon_path,
             set_prompt_pinned,
             delete_prompt,
             get_settings,

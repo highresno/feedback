@@ -20,7 +20,7 @@ When Magnus uses a UI word, look it up here to find the code name before touchin
 | Copy prompt | `prompt.kind = text` | `prompts.rs` | No media. Markdown copied as text, also saved as `.md`. |
 | Save and copy zip | `prompt.kind = zip` | `prompts.rs` | Media: `prompt.md` + `media/`, saved and put on the clipboard as a file. Old: Save zip. |
 | (file name) | `promptName` | `prompts.rs` | `Project_YYYY-MM-DD_HH-MM`, local time, hyphens (Windows). Not: title. |
-| (file card) | `fileCard` | `src/features/prompts/FileCard.tsx` | Draggable prompt file. Double-click opens. |
+| (file card) | `FileCard` | `src/features/prompts/FileCard.tsx` | Draggable prompt file. Double-click opens. |
 | Prompt folder | `promptFolder` | `src-tauri/src/settings.rs` | Default `Documents\Feedback\Prompts`. |
 | Prompts | `promptArchive` | `src/features/prompts/` | The section listing prompts. Not: history, library. |
 | All projects | `promptFilter` | `src/features/prompts/PromptsView.tsx` | One-line project filter in Prompts. |
