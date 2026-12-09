@@ -32,9 +32,26 @@ function Install($cmd, $id, $extra = @()) {
   if (-not (Have $cmd)) { throw "$id did not install. Run this script again in a new PowerShell window." }
 }
 
-Refresh-Path
-if (-not (Have winget)) {
-  throw "winget is missing. Install 'App Installer' from the Microsoft Store, then run this line again."
+# winget is often installed but not on PATH, or not registered for this user yet
+function Find-Winget {
+  Refresh-Path
+  $apps = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps'
+  if ((Test-Path (Join-Path $apps 'winget.exe')) -and ($env:Path -notlike "*$apps*")) { $env:Path += ";$apps" }
+  Have winget
+}
+if (-not (Find-Winget)) {
+  Step 'Setting up winget'
+  try { Add-AppxPackage -RegisterByFamilyName -MainPackage Microsoft.DesktopAppInstaller_8wekyb3d8bbwe } catch { }
+}
+if (-not (Find-Winget)) {
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope CurrentUser | Out-Null
+  Install-Module -Name Microsoft.WinGet.Client -Force -Scope CurrentUser -Repository PSGallery -AllowClobber
+  Import-Module Microsoft.WinGet.Client
+  Repair-WinGetPackageManager -Latest -Force
+}
+if (-not (Find-Winget)) {
+  throw "winget could not be set up. Install 'App Installer' from the Microsoft Store, then run this line again."
 }
 
 Step 'Checking tools'
