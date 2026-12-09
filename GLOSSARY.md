@@ -27,17 +27,19 @@ When Magnus uses a UI word, look it up here to find the code name before touchin
 | n d left | `expiresAt` | `prompts.rs` | 30 days after creation unless pinned. Not: TTL. |
 | Pin / Pinned | `pinned` | `db.rs` | Keeps a prompt until deleted. Not: star. |
 | Delete | `deletePrompt` | `prompts.rs` | Notes become active again; a voice prompt also removes its voice card. |
-| Voice session | `voiceSession` | (step 2) | A recording. Becomes its own prompt. Not: dictation. |
-| Recording / Review | `voiceOverlay` | (step 2) | Full-window blurred view. |
+| Voice session | `voiceSession` | `src-tauri/src/voice.rs`, `src/features/voice/` | A recording. Becomes its own prompt. Not: dictation. |
+| Recording / Transcribing / Review | `voiceOverlay`, `phase` | `src/features/voice/VoiceOverlay.tsx` | Full-window blurred view. |
 | Voice session (card) | `item.kind = voice` | `db.rs` | Grey chat item that links to its prompt. Draggable. |
-| Paste or drop screenshots | `dropzone` | (step 2) | |
-| screenshot | `capture` | (step 2) | Stamped with its timecode. Not: snapshot. |
-| 00:12 | `timecodeMs` | (step 2) | Time since the session started. Not: timestamp. |
-| Live transcript | `liveTranscript` | (step 2) | |
-| Whisper transcript | `finalTranscript` | (step 2) | |
-| (no label) | `segment` | (step 2) | One sentence with its start timecode. |
+| Paste or drop screenshots | `dropzone` | `VoiceOverlay.tsx` | |
+| screenshot | `capture` | `voice.rs` | Stamped with its timecode. Not: snapshot. |
+| 00:12 | `ms` / `startMs` | `voice.rs`, `whisper.rs` | Time since the session started. Not: timestamp. |
+| Live transcript | `live` | `voice.rs` (8 s Whisper chunks) | |
+| Whisper transcript | `segments`, `source` | `voice.rs` (source: whisper, api, live) | |
+| (no label) | `Segment` | `whisper.rs` | One sentence with its start timecode. |
 | Mark up | `markup` | (step 4) | Red/green pen, arrow, box, circle, text, eraser. Not: annotation. |
 | Record from any app | `recordShortcut` | `settings.rs` | Global shortcut, default Ctrl+Alt+R (step 3). |
 | (recording pill) | `recordPill` | (step 3) | Small movable pill while recording from another app. |
 | Updates | `updater` | `src-tauri/src/updater.rs`, `src/features/updates/` | Only `main` (decision 0001). No channels in the UI. |
 | Theme | `theme` | `src/ui/theme.ts` | Windows / Light / Dark, in Settings (decision 0003). |
+| Whisper on this PC | `whisper` (engine `local`) | `src-tauri/src/whisper.rs` | whisper-cli.exe + model in `%LOCALAPPDATA%\Feedback\whisper`, downloaded on first use. |
+| OpenAI API | engine `api`, `apiFallback` | `whisper.rs` | Key in Windows Credential Manager (`platform::api_key`). |

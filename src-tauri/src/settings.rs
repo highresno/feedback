@@ -26,7 +26,7 @@ fn defaults() -> Settings {
         record_shortcut: "Ctrl+Alt+R".into(),
         engine: "local".into(),
         model: "small".into(),
-        language: "Norwegian".into(),
+        language: "no".into(),
         api_fallback: false,
         auto_update: false,
     }
@@ -44,7 +44,8 @@ pub fn load(c: &Connection) -> Res<Settings> {
         record_shortcut: s("recordShortcut", d.record_shortcut)?,
         engine: s("engine", d.engine)?,
         model: s("model", d.model)?,
-        language: s("language", d.language)?,
+        // Older settings stored the name ("Norwegian"); Whisper wants the code
+        language: crate::whisper::lang_code(&s("language", d.language)?).into(),
         api_fallback: b("apiFallback", d.api_fallback)?,
         auto_update: b("autoUpdate", d.auto_update)?,
     })

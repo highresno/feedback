@@ -31,6 +31,7 @@ Check here before building UI. Reuse these; add a row when you add a shared piec
 | `BuildDialog` | `src/features/build/BuildDialog.tsx` | Preview from `promptPlan`, then build. |
 | `NewProjectDialog`, `RenameDialog`, `IconDialog` | `src/features/projects/ProjectDialogs.tsx` | `IconPicker` lives here too. |
 | `SettingsDialog` | `src/features/settings/SettingsDialog.tsx` | Prompt folder, theme. |
+| `VoiceOverlay` | `src/features/voice/VoiceOverlay.tsx` | Recording, Transcribing, Review. State and polling in `voice.ts`. |
 | `UpdateButton`, `UpdateLayers` | `src/features/updates/UpdateButton.tsx` | Standard round update button and popover. Logic in `updates.ts`. |
 
 ## State and helpers

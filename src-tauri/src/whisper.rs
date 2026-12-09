@@ -1,0 +1,445 @@
+//! Transcription: whisper.cpp's official Windows build (`whisper-cli.exe`) on this PC, downloaded on
+//! first use together with the model, or the OpenAI API. Both return sentences with start timecodes.
+use crate::{paths, platform};
+use serde::{Deserialize, Serialize};
+use std::io::{BufRead, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Segment {
+    /// Milliseconds from the start of the recording
+    pub start_ms: i64,
+    pub text: String,
+}
+
+const UA: &str = "Feedback-app";
+
+/// HTTP with timeouts, so a stalled connection fails instead of hanging.
+fn http() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(15))
+        .timeout_read(std::time::Duration::from_secs(60))
+        .build()
+}
+const RELEASES: &str = "https://api.github.com/repos/ggml-org/whisper.cpp/releases/latest";
+const ASSET: &str = "whisper-bin-x64.zip";
+
+/// Settings store a language name or code; Whisper wants a code.
+pub fn lang_code(l: &str) -> &'static str {
+    match l.trim().to_lowercase().as_str() {
+        "norwegian" | "no" | "nb" | "norsk" => "no",
+        "english" | "en" => "en",
+        _ => "auto",
+    }
+}
+
+pub fn model_path(model: &str) -> PathBuf {
+    paths::whisper_dir().join(format!("ggml-{model}.bin"))
+}
+
+fn exe_name() -> &'static str {
+    if cfg!(windows) {
+        "whisper-cli.exe"
+    } else {
+        "whisper-cli"
+    }
+}
+
+/// whisper-cli inside the downloaded release (its folder layout has changed between releases).
+pub fn cli_path() -> Option<PathBuf> {
+    static FOUND: Mutex<Option<PathBuf>> = Mutex::new(None);
+    if let Some(p) = FOUND.lock().unwrap().clone() {
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    let p = find_cli();
+    *FOUND.lock().unwrap() = p.clone();
+    p
+}
+
+fn find_cli() -> Option<PathBuf> {
+    fn find(dir: &Path, name: &str, depth: u32) -> Option<PathBuf> {
+        for e in std::fs::read_dir(dir).ok()?.flatten() {
+            let p = e.path();
+            if p.is_dir() && depth > 0 {
+                if let Some(f) = find(&p, name, depth - 1) {
+                    return Some(f);
+                }
+            } else if p.file_name().map(|n| n == name).unwrap_or(false) {
+                return Some(p);
+            }
+        }
+        None
+    }
+    find(&paths::whisper_dir().join("bin"), exe_name(), 4)
+}
+
+pub fn ready(model: &str) -> bool {
+    cli_path().is_some() && model_path(model).exists()
+}
+
+// ---------- download ----------
+
+#[derive(Serialize, Clone, Default, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadState {
+    pub running: bool,
+    /// The model being downloaded
+    pub model: String,
+    pub pct: f32,
+    pub detail: String,
+    pub error: Option<String>,
+}
+
+pub static DOWNLOAD: Mutex<DownloadState> = Mutex::new(DownloadState {
+    running: false,
+    model: String::new(),
+    pct: 0.0,
+    detail: String::new(),
+    error: None,
+});
+
+fn set_dl(pct: f32, detail: &str) {
+    let mut d = DOWNLOAD.lock().unwrap();
+    d.pct = pct;
+    d.detail = detail.into();
+}
+
+/// Starts downloading what is missing on a background thread (no-op if ready or already running).
+pub fn ensure_in_background(model: &str) {
+    if ready(model) {
+        return;
+    }
+    {
+        let mut d = DOWNLOAD.lock().unwrap();
+        if d.running {
+            return;
+        }
+        *d = DownloadState {
+            running: true,
+            model: model.to_string(),
+            ..Default::default()
+        };
+    }
+    let model = model.to_string();
+    std::thread::spawn(move || {
+        let r = ensure(&model);
+        let mut d = DOWNLOAD.lock().unwrap();
+        d.running = false;
+        d.error = r.err();
+    });
+}
+
+fn ensure(model: &str) -> Result<(), String> {
+    let dir = paths::whisper_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    if cli_path().is_none() {
+        if !cfg!(windows) {
+            return Err("Whisper on this PC is only set up automatically on Windows.".into());
+        }
+        set_dl(0.0, "Finding Whisper");
+        let rel: serde_json::Value = http()
+            .get(RELEASES)
+            .set("User-Agent", UA)
+            .call()
+            .map_err(|e| format!("Could not reach GitHub to download Whisper: {e}"))?
+            .into_json()
+            .map_err(|e| e.to_string())?;
+        let url = rel["assets"]
+            .as_array()
+            .and_then(|a| a.iter().find(|x| x["name"] == ASSET))
+            .and_then(|x| x["browser_download_url"].as_str())
+            .ok_or("The Whisper download was not found on GitHub.")?
+            .to_string();
+        let zip = dir.join("whisper-bin.zip");
+        download(&url, &zip, 0.0, 0.1, "Downloading Whisper")?;
+        let bin = dir.join("bin");
+        let _ = std::fs::remove_dir_all(&bin);
+        let f = std::fs::File::open(&zip).map_err(|e| e.to_string())?;
+        zip::ZipArchive::new(f)
+            .and_then(|mut z| z.extract(&bin))
+            .map_err(|e| format!("Could not unpack Whisper: {e}"))?;
+        let _ = std::fs::remove_file(&zip);
+        if cli_path().is_none() {
+            return Err("The Whisper download did not contain whisper-cli.exe.".into());
+        }
+    }
+    let mp = model_path(model);
+    if !mp.exists() {
+        let url =
+            format!("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-{model}.bin");
+        let part = mp.with_extension("part");
+        download(
+            &url,
+            &part,
+            0.1,
+            1.0,
+            &format!("Downloading the {model} model"),
+        )?;
+        std::fs::rename(&part, &mp).map_err(|e| e.to_string())?;
+    }
+    set_dl(1.0, "Ready");
+    Ok(())
+}
+
+fn download(url: &str, dest: &Path, from: f32, to: f32, label: &str) -> Result<(), String> {
+    let r = http()
+        .get(url)
+        .set("User-Agent", UA)
+        .call()
+        .map_err(|e| format!("{label} failed: {e}"))?;
+    let total: f32 = r
+        .header("Content-Length")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0.0);
+    let mut rd = r.into_reader();
+    let mut f = std::fs::File::create(dest).map_err(|e| e.to_string())?;
+    let mut buf = vec![0u8; 1 << 16];
+    let mut got = 0f32;
+    loop {
+        let n = rd
+            .read(&mut buf)
+            .map_err(|e| format!("{label} failed: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        f.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        got += n as f32;
+        let p = if total > 0.0 { got / total } else { 0.0 };
+        set_dl(from + (to - from) * p, label);
+    }
+    Ok(())
+}
+
+// ---------- transcribe ----------
+
+/// Runs whisper-cli on a 16 kHz WAV. `cancel` stops it; `on_progress` gets 0..1.
+pub fn transcribe(
+    wav: &Path,
+    model: &str,
+    lang: &str,
+    cancel: &AtomicBool,
+    on_progress: impl Fn(f32),
+) -> Result<Vec<Segment>, String> {
+    let cli = cli_path().ok_or("Whisper is not installed yet.")?;
+    let mp = model_path(model);
+    if !mp.exists() {
+        return Err(format!("The Whisper {model} model is not downloaded yet."));
+    }
+    let out_base = wav.with_extension("");
+    // whisper-cli opens files with narrow-char paths on Windows: run it from the Feedback folder with
+    // relative paths, so letters like æøå in the Windows user name do not break it.
+    let root = paths::root();
+    let rel = |p: &Path| {
+        p.strip_prefix(&root)
+            .map(|r| r.to_path_buf())
+            .unwrap_or_else(|_| p.to_path_buf())
+    };
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get().min(8))
+        .unwrap_or(4);
+    let mut child = platform::command(&cli)
+        .arg("-m")
+        .arg(rel(&mp))
+        .arg("-f")
+        .arg(rel(wav))
+        .args([
+            "-l",
+            lang_code(lang),
+            "-oj",
+            "-pp",
+            "-t",
+            &threads.to_string(),
+        ])
+        .arg("-of")
+        .arg(rel(&out_base))
+        .current_dir(&root)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Whisper could not start: {e}"))?;
+    let stderr = child.stderr.take().unwrap();
+    let log = std::sync::Arc::new(Mutex::new(String::new()));
+    let log2 = log.clone();
+    let progress = std::sync::Arc::new(Mutex::new(0f32));
+    let progress2 = progress.clone();
+    let reader = std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stderr)
+            .lines()
+            .map_while(Result::ok)
+        {
+            if let Some(p) = line.split("progress =").nth(1) {
+                if let Ok(v) = p.trim().trim_end_matches('%').trim().parse::<f32>() {
+                    *progress2.lock().unwrap() = v / 100.0;
+                }
+            } else {
+                let mut l = log2.lock().unwrap();
+                l.push_str(&line);
+                l.push('\n');
+            }
+        }
+    });
+    let status = loop {
+        if cancel.load(Ordering::SeqCst) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("cancelled".into());
+        }
+        if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
+            break s;
+        }
+        on_progress(*progress.lock().unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    };
+    let _ = reader.join();
+    let json_path = out_base.with_extension("json");
+    if !status.success() {
+        let l = log.lock().unwrap();
+        let tail: String = l
+            .lines()
+            .rev()
+            .take(6)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Err(format!("Whisper stopped with an error.\n{tail}"));
+    }
+    let text =
+        std::fs::read_to_string(&json_path).map_err(|e| format!("Whisper gave no result: {e}"))?;
+    let _ = std::fs::remove_file(&json_path);
+    on_progress(1.0);
+    parse_cli_json(&text)
+}
+
+/// whisper-cli `-oj` output: `transcription[].offsets.from` (ms) and `.text`.
+pub fn parse_cli_json(s: &str) -> Result<Vec<Segment>, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(s).map_err(|e| format!("Whisper's result could not be read: {e}"))?;
+    let list = v["transcription"].as_array().cloned().unwrap_or_default();
+    Ok(list
+        .iter()
+        .filter_map(|x| {
+            let text = x["text"].as_str()?.trim().to_string();
+            let start = x["offsets"]["from"].as_i64().unwrap_or(0);
+            clean(text).map(|text| Segment {
+                start_ms: start,
+                text,
+            })
+        })
+        .collect())
+}
+
+/// Drops Whisper's markers for silence and noise.
+fn clean(t: String) -> Option<String> {
+    let t = t.trim();
+    if t.is_empty()
+        || (t.starts_with('[') && t.ends_with(']'))
+        || (t.starts_with('(') && t.ends_with(')'))
+    {
+        None
+    } else {
+        Some(t.to_string())
+    }
+}
+
+/// OpenAI's transcription API (`whisper-1`, segment timecodes). Max 25 MB, about 13 minutes of audio.
+pub fn transcribe_api(wav: &Path, lang: &str) -> Result<Vec<Segment>, String> {
+    let key = platform::api_key().ok_or("No OpenAI API key is saved. Add it in Settings.")?;
+    let audio = std::fs::read(wav).map_err(|e| e.to_string())?;
+    if audio.len() > 25 * 1024 * 1024 {
+        return Err("The recording is too long for the OpenAI API (25 MB).".into());
+    }
+    let boundary = format!("----feedback{}", crate::db::new_id().replace('-', ""));
+    let mut body: Vec<u8> = Vec::new();
+    let mut field = |name: &str, value: &str| {
+        body.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes());
+    };
+    field("model", "whisper-1");
+    field("response_format", "verbose_json");
+    field("timestamp_granularities[]", "segment");
+    let code = lang_code(lang);
+    if code != "auto" {
+        field("language", code);
+    }
+    body.extend(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n")
+            .as_bytes(),
+    );
+    body.extend(&audio);
+    body.extend(format!("\r\n--{boundary}--\r\n").as_bytes());
+    let r = http()
+        .post("https://api.openai.com/v1/audio/transcriptions")
+        .set("Authorization", &format!("Bearer {key}"))
+        .set(
+            "Content-Type",
+            &format!("multipart/form-data; boundary={boundary}"),
+        )
+        .send_bytes(&body);
+    let v: serde_json::Value = match r {
+        Ok(r) => r.into_json().map_err(|e| e.to_string())?,
+        Err(ureq::Error::Status(code, r)) => {
+            let msg = r.into_string().unwrap_or_default();
+            return Err(format!("The OpenAI API said no ({code}): {msg}"));
+        }
+        Err(e) => return Err(format!("Could not reach the OpenAI API: {e}")),
+    };
+    parse_api_json(&v)
+}
+
+pub fn parse_api_json(v: &serde_json::Value) -> Result<Vec<Segment>, String> {
+    let segs = v["segments"]
+        .as_array()
+        .ok_or("The OpenAI API gave no segments.")?;
+    Ok(segs
+        .iter()
+        .filter_map(|s| {
+            let text = s["text"].as_str()?.to_string();
+            let start = (s["start"].as_f64().unwrap_or(0.0) * 1000.0) as i64;
+            clean(text).map(|text| Segment {
+                start_ms: start,
+                text,
+            })
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_cli_json() {
+        let j = r#"{"transcription":[
+          {"timestamps":{"from":"00:00:00,000","to":"00:00:04,200"},"offsets":{"from":0,"to":4200},"text":" Ok, nå tester jeg."},
+          {"offsets":{"from":4200,"to":6000},"text":" [BLANK_AUDIO]"},
+          {"offsets":{"from":6000,"to":9000},"text":" Knappen blir grå."}]}"#;
+        let s = parse_cli_json(j).unwrap();
+        assert_eq!(s.len(), 2);
+        assert_eq!(
+            s[1],
+            Segment {
+                start_ms: 6000,
+                text: "Knappen blir grå.".into()
+            }
+        );
+    }
+
+    #[test]
+    fn reads_api_json() {
+        let v = serde_json::json!({"segments":[{"start":1.5,"text":" Hei."}]});
+        assert_eq!(parse_api_json(&v).unwrap()[0].start_ms, 1500);
+    }
+
+    #[test]
+    fn language_codes() {
+        assert_eq!(lang_code("Norwegian"), "no");
+        assert_eq!(lang_code("en"), "en");
+        assert_eq!(lang_code("Detect automatically"), "auto");
+    }
+}

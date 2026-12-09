@@ -5,6 +5,7 @@ import type { Change, Notice, UpdateProgress, UpdateStatus } from "../../api";
 import { getState, hasUnsaved } from "../../state/store";
 import { closeToast, toast } from "../../state/actions";
 import { L } from "../../ui/labels";
+import { voiceOpen } from "../voice/voice";
 
 export interface UpdState {
   status: UpdateStatus | null;
@@ -57,7 +58,11 @@ function apply(status: UpdateStatus) {
   seenTop = top;
   if (status.bad.includes(top)) return;
   const msg = status.pending[0].message;
-  if (getState().settings?.autoUpdate && !hasUnsaved(getState())) {
+  if (
+    getState().settings?.autoUpdate &&
+    !hasUnsaved(getState()) &&
+    !voiceOpen()
+  ) {
     toast({
       title: L.updates.autoIn,
       body: msg,
@@ -133,6 +138,11 @@ export async function checkNow() {
 export async function start(quiet = false, confirmed = false) {
   const s = u.status;
   if (!s || !s.pending.length || u.progress) return;
+  // A voice session cannot survive a restart
+  if (voiceOpen()) {
+    toast({ title: L.updates.waiting, body: L.updates.finishVoice });
+    return;
+  }
   if (hasUnsaved(getState()) && !confirmed) {
     if (quiet) {
       toast({

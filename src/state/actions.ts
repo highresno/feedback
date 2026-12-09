@@ -85,7 +85,7 @@ async function refreshSide() {
   });
 }
 
-async function refresh() {
+export async function refresh() {
   const id = getState().projectId;
   await Promise.all([refreshSide(), id ? loadItems(id) : Promise.resolve()]);
 }

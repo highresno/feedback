@@ -130,12 +130,13 @@ export function Feed() {
     const fold = !query;
     const prompt = (id: string | null) => prompts.find((r) => r.id === id);
     const latest = fold
-      ? ([...list].reverse().find((x) => x.usedBy)?.usedBy ?? null)
+      ? ([...list].reverse().find((x) => x.usedBy && x.kind === "note")
+          ?.usedBy ?? null)
       : null;
     const older = fold
       ? new Set(
           list
-            .filter((x) => x.usedBy && x.usedBy !== latest)
+            .filter((x) => x.usedBy && x.kind === "note" && x.usedBy !== latest)
             .map((x) => x.usedBy),
         ).size
       : 0;
@@ -155,7 +156,15 @@ export function Feed() {
       );
     let lastDay = "";
     list.forEach((it, i) => {
-      if (fold && !showOlder && it.usedBy && it.usedBy !== latest) return;
+      // Voice cards always show; only note groups hide behind "N earlier prompts"
+      if (
+        fold &&
+        !showOlder &&
+        it.usedBy &&
+        it.kind === "note" &&
+        it.usedBy !== latest
+      )
+        return;
       const next = list[i + 1];
       const lastOfGroup = !!it.usedBy && (!next || next.usedBy !== it.usedBy);
       const r = prompt(it.usedBy);

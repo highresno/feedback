@@ -10,6 +10,8 @@ import type {
   Prompt,
   Settings,
   UpdateStatus,
+  Segment,
+  VoiceStatus,
 } from "./types";
 import { DAY, HOUR, MIN, hm, pad, ymd } from "../lib/format";
 
@@ -345,6 +347,125 @@ const summaries = () =>
     };
   });
 
+// ---------- voice (simulated: no microphone, a scripted transcript) ----------
+
+const SCRIPT: [number, string][] = [
+  [0, "Ok, nå tester jeg eksportflyten i Protonium."],
+  [4200, "Jeg åpner prosjektet og trykker på eksport."],
+  [9000, "Her ser du at knappen blir grå, men ingenting skjer."],
+  [14500, "Nå tar jeg et bilde av dette, fordi sånn ser det ut."],
+  [20000, "Dialogen kommer først etter fem sekunder, og da er den tom."],
+  [26000, "Jeg prøver igjen med et mindre bilde."],
+  [30500, "Det samme skjer, så det er ikke størrelsen."],
+  [35500, "Sidepanelet hopper også litt når dialogen lukkes."],
+];
+
+const idle: VoiceStatus = {
+  active: false,
+  projectId: "",
+  startedAt: 0,
+  phase: "",
+  paused: false,
+  elapsedMs: 0,
+  level: 0,
+  live: [],
+  captures: [],
+  download: { running: false, pct: 1, detail: "", error: null },
+  whisperReady: true,
+  progress: { pct: 0, detail: "" },
+  segments: [],
+  source: "",
+  notice: null,
+};
+let v: VoiceStatus = { ...idle };
+let clock = { acc: 0, since: 0 };
+let stopAt = 0;
+const spoken = (ms: number): Segment[] =>
+  SCRIPT.filter(([t]) => t + 3000 <= ms).map(([startMs, text]) => ({
+    startMs,
+    text,
+  }));
+const elapsed = () =>
+  clock.acc +
+  (v.paused || v.phase !== "recording" ? 0 : Date.now() - clock.since);
+
+function voiceStatus(): VoiceStatus {
+  if (!v.active) return v;
+  if (v.phase === "recording") {
+    v.elapsedMs = elapsed();
+    v.level = v.paused ? 0 : 0.15 + Math.random() * 0.7;
+    // Live text arrives in 8 second pieces, like the real app
+    v.live = spoken(Math.floor(v.elapsedMs / 8000) * 8000);
+  }
+  if (v.phase === "transcribing") {
+    const p = Math.min(1, (Date.now() - stopAt) / 2600);
+    v.progress = {
+      pct: p,
+      detail: p < 0.15 ? "Loading the small model" : "Transcribing",
+    };
+    if (p >= 1)
+      v = {
+        ...v,
+        phase: "review",
+        segments: spoken(v.elapsedMs + 3000),
+        source: "whisper",
+      };
+  }
+  return v;
+}
+
+const mmssT = (ms: number) =>
+  pad(Math.floor(ms / 60000)) + ":" + pad(Math.floor(ms / 1000) % 60);
+
+function saveVoice(): Prompt {
+  const p = projects.find((x) => x.id === v.projectId)!;
+  const name = promptName(p.name, v.startedAt);
+  const caps = [...v.captures].sort((a, b) => a.ms - b.ms);
+  const place = (ms: number) => {
+    let i = -1;
+    v.segments.forEach((s, k) => s.startMs <= ms && (i = k));
+    return i;
+  };
+  const media: MediaEntry[] = [];
+  const add = (c: (typeof caps)[number]) => {
+    const file = `media/${pad(media.length + 1)}_${mmssT(c.ms).replace(":", "-")}.png`;
+    media.push({ name: file, src: c.path, kind: c.kind });
+    return `![Screenshot at ${mmssT(c.ms)}](${file})\n`;
+  };
+  let md = `# ${name}\n\nVoice session · ${p.name} · ${mmssT(v.elapsedMs)} · ${caps.length} screenshot${caps.length === 1 ? "" : "s"}\nStarted ${ymd(v.startedAt)} ${hm(v.startedAt)}. Timecodes count from the start of the recording.\nTranscript: ${v.source === "whisper" ? "Whisper (small)" : "live"}\n\n---\n\n`;
+  caps.filter((c) => place(c.ms) < 0).forEach((c) => (md += add(c)));
+  v.segments.forEach((s, i) => {
+    md += `[${mmssT(s.startMs)}] ${s.text}\n`;
+    caps.filter((c) => place(c.ms) === i).forEach((c) => (md += add(c)));
+  });
+  const r: Prompt = {
+    id: uid(),
+    projectId: p.id,
+    projectName: p.name,
+    name,
+    kind: "voice",
+    createdAt: v.startedAt,
+    pinned: false,
+    path: settings.promptFolder + "\\" + name + (media.length ? ".zip" : ".md"),
+    markdown: md,
+    media,
+    noteCount: 0,
+    durationMs: v.elapsedMs,
+    bytes: md.length,
+  };
+  prompts.unshift(r);
+  items.push({
+    ...note(uid(), p.id, v.startedAt, ""),
+    kind: "voice",
+    usedBy: r.id,
+    voiceMs: v.elapsedMs,
+    voiceCaptures: caps.length,
+  });
+  if (!media.length) void navigator.clipboard.writeText(md).catch(() => {});
+  v = { ...idle };
+  return r;
+}
+
 export const mockBackend: Backend = {
   listProjects: () => wait(projects),
   projectSummaries: () => wait(summaries()),
@@ -457,6 +578,61 @@ export const mockBackend: Backend = {
     for (const i of items) if (i.usedBy === id) i.usedBy = null;
     return wait(undefined);
   },
+  voice: {
+    start: (projectId) => {
+      v = {
+        ...idle,
+        active: true,
+        projectId,
+        startedAt: Date.now(),
+        phase: "recording",
+      };
+      clock = { acc: 0, since: Date.now() };
+      return wait(voiceStatus(), 10);
+    },
+    status: () => wait(voiceStatus(), 5),
+    pause: (paused) => {
+      if (paused) clock.acc = elapsed();
+      else clock.since = Date.now();
+      v.paused = paused;
+      return wait(undefined, 5);
+    },
+    addCapture: (attachmentId) => {
+      const a = pending.get(attachmentId)!;
+      const c = {
+        attachmentId,
+        ms: elapsed(),
+        kind: a.kind,
+        fileName: a.fileName,
+        path: a.path,
+      };
+      v.captures = [...v.captures, c];
+      return wait(c, 5);
+    },
+    removeCapture: (attachmentId) => {
+      v.captures = v.captures.filter((c) => c.attachmentId !== attachmentId);
+      return wait(undefined, 5);
+    },
+    stop: () => {
+      v.elapsedMs = elapsed();
+      v.phase = "transcribing";
+      stopAt = Date.now();
+      return wait(undefined, 5);
+    },
+    useLive: () => {
+      v = { ...v, phase: "review", segments: v.live, source: "live" };
+      return wait(undefined, 5);
+    },
+    discard: () => {
+      v = { ...idle };
+      return wait(undefined, 5);
+    },
+    save: () => wait(saveVoice(), 200),
+  },
+  transcriptionInfo: () =>
+    wait({ whisperReady: false, download: idle.download, hasApiKey: false }),
+  whisperDownload: () => wait(undefined),
+  setApiKey: () => wait(undefined),
   getSettings: () => wait(settings),
   saveSettings: (s) => {
     settings = { ...s };

@@ -1,10 +1,13 @@
 //! Tauri commands. Each command is a thin wrapper over db.rs, prompts.rs, settings.rs or updater.rs.
+mod audio;
 mod db;
 mod paths;
 mod platform;
 mod prompts;
 mod settings;
 mod updater;
+mod voice;
+mod whisper;
 
 use db::{Attachment, Item, Project, ProjectPatch, ProjectSummary, Prompt, Res};
 use rusqlite::Connection;
@@ -145,7 +148,8 @@ fn build_prompt(app: tauri::AppHandle, s: S, project_id: String) -> Res<Prompt> 
 }
 fn copy_prompt_to_clipboard(app: &tauri::AppHandle, pr: &Prompt) -> Res<()> {
     use tauri_plugin_clipboard_manager::ClipboardExt;
-    if pr.kind == "text" {
+    // No media: the prompt is plain text. With media: the zip file itself.
+    if pr.media.is_empty() {
         app.clipboard()
             .write_text(pr.markdown.clone())
             .map_err(db::err)
@@ -182,6 +186,125 @@ fn set_prompt_pinned(s: S, id: String, pinned: bool) -> Res<Prompt> {
 #[tauri::command]
 fn delete_prompt(s: S, id: String) -> Res<()> {
     with(&s, |c| prompts::delete(c, &id))
+}
+
+// ---------- voice ----------
+
+#[tauri::command]
+fn voice_start(s: S, project_id: String) -> Res<voice::Status> {
+    let st = with(&s, |c| {
+        let p = db::project(c, &project_id)?;
+        if p.archived {
+            return Err("This project is archived.".into());
+        }
+        settings::load(c)
+    })?;
+    voice::start(
+        &project_id,
+        voice::Options {
+            engine: st.engine,
+            model: st.model,
+            language: st.language,
+            api_fallback: st.api_fallback,
+        },
+    )
+}
+#[tauri::command]
+fn voice_status() -> Res<voice::Status> {
+    voice::status()
+}
+#[tauri::command]
+fn voice_pause(paused: bool) -> Res<()> {
+    voice::set_paused(paused)
+}
+/// The UI saves the file with `save_attachment` first, then registers it here with the current timecode.
+#[tauri::command]
+fn voice_add_capture(s: S, attachment_id: String) -> Res<voice::Capture> {
+    let a = with(&s, |c| db::attachment(c, &attachment_id))?;
+    voice::add_capture(a)
+}
+#[tauri::command]
+fn voice_remove_capture(s: S, attachment_id: String) -> Res<()> {
+    voice::remove_capture(&attachment_id)?;
+    with(&s, |c| db::discard_attachment(c, &attachment_id))
+}
+#[tauri::command]
+fn voice_stop() -> Res<()> {
+    voice::stop()
+}
+#[tauri::command]
+fn voice_use_live() -> Res<()> {
+    voice::use_live()
+}
+#[tauri::command]
+fn voice_discard(s: S) -> Res<()> {
+    let ids = voice::discard();
+    with(&s, |c| {
+        for id in &ids {
+            db::discard_attachment(c, id)?;
+        }
+        Ok(())
+    })
+}
+/// Saves the reviewed session as a prompt and puts it on the clipboard (text, or the zip file).
+#[tauri::command]
+fn voice_save(app: tauri::AppHandle, s: S) -> Res<Prompt> {
+    let f = voice::finish()?;
+    let pr = with(&s, |c| {
+        let folder = PathBuf::from(settings::load(c)?.prompt_folder);
+        let caps: Vec<(String, prompts::VoiceCapture)> = f
+            .captures
+            .iter()
+            .map(|x| {
+                (
+                    x.attachment_id.clone(),
+                    prompts::VoiceCapture {
+                        ms: x.ms,
+                        kind: x.kind.clone(),
+                        file_name: x.file_name.clone(),
+                        path: x.path.clone(),
+                    },
+                )
+            })
+            .collect();
+        prompts::save_voice(
+            c,
+            &f.project_id,
+            f.started_at,
+            f.duration_ms,
+            &f.source_label,
+            &f.segments,
+            &caps,
+            &f.wav,
+            &folder,
+        )
+    })?;
+    voice::end();
+    copy_prompt_to_clipboard(&app, &pr)?;
+    Ok(pr)
+}
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TranscriptionInfo {
+    whisper_ready: bool,
+    download: whisper::DownloadState,
+    has_api_key: bool,
+}
+#[tauri::command]
+fn transcription_info(model: String) -> TranscriptionInfo {
+    TranscriptionInfo {
+        whisper_ready: whisper::ready(&model),
+        download: whisper::DOWNLOAD.lock().unwrap().clone(),
+        has_api_key: platform::api_key().is_some(),
+    }
+}
+#[tauri::command]
+fn whisper_download(model: String) {
+    whisper::ensure_in_background(&model);
+}
+#[tauri::command]
+fn set_api_key(key: String) -> Res<()> {
+    platform::set_api_key(key.trim())
 }
 
 // ---------- settings ----------
@@ -261,6 +384,7 @@ pub fn run() {
         std::process::exit(self_test());
     }
     paths::ensure().expect("Could not create the Feedback data folder");
+    voice::clean_leftovers();
     let conn = db::open(&paths::db_path()).expect("Could not open the Feedback database");
     let _ = db::clean_orphans(&conn);
     let mut conn = conn;
@@ -304,6 +428,18 @@ pub fn run() {
             copy_prompt,
             copy_files,
             drag_icon_path,
+            voice_start,
+            voice_status,
+            voice_pause,
+            voice_add_capture,
+            voice_remove_capture,
+            voice_stop,
+            voice_use_live,
+            voice_discard,
+            voice_save,
+            transcription_info,
+            whisper_download,
+            set_api_key,
             set_prompt_pinned,
             delete_prompt,
             get_settings,

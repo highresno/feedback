@@ -117,6 +117,50 @@ export interface UpdateProgress {
   detail: string;
 }
 
+export interface Segment {
+  startMs: number;
+  text: string;
+}
+
+export interface Capture {
+  attachmentId: string;
+  ms: number;
+  kind: "image" | "file";
+  fileName: string;
+  path: string;
+}
+
+export interface DownloadState {
+  running: boolean;
+  pct: number;
+  detail: string;
+  error: string | null;
+}
+
+export interface VoiceStatus {
+  active: boolean;
+  projectId: string;
+  startedAt: number;
+  phase: "" | "recording" | "transcribing" | "review";
+  paused: boolean;
+  elapsedMs: number;
+  level: number;
+  live: Segment[];
+  captures: Capture[];
+  download: DownloadState;
+  whisperReady: boolean;
+  progress: { pct: number; detail: string };
+  segments: Segment[];
+  source: "" | "whisper" | "api" | "live";
+  notice: string | null;
+}
+
+export interface TranscriptionInfo {
+  whisperReady: boolean;
+  download: DownloadState;
+  hasApiKey: boolean;
+}
+
 export interface ProjectPatch {
   name?: string;
   icon?: string | null;
@@ -147,6 +191,20 @@ export interface Backend {
   copyFiles(paths: string[]): Promise<void>;
   setPromptPinned(id: string, pinned: boolean): Promise<Prompt>;
   deletePrompt(id: string): Promise<void>;
+  voice: {
+    start(projectId: string): Promise<VoiceStatus>;
+    status(): Promise<VoiceStatus>;
+    pause(paused: boolean): Promise<void>;
+    addCapture(attachmentId: string): Promise<Capture>;
+    removeCapture(attachmentId: string): Promise<void>;
+    stop(): Promise<void>;
+    useLive(): Promise<void>;
+    discard(): Promise<void>;
+    save(): Promise<Prompt>;
+  };
+  transcriptionInfo(model: string): Promise<TranscriptionInfo>;
+  whisperDownload(model: string): Promise<void>;
+  setApiKey(key: string): Promise<void>;
   getSettings(): Promise<Settings>;
   saveSettings(s: Settings): Promise<Settings>;
   copyText(text: string): Promise<void>;

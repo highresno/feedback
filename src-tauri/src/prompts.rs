@@ -1,5 +1,6 @@
 //! Build prompt: the only place that makes prompt names, markdown, .md and .zip files.
 use crate::db::{self, err, Item, MediaEntry, Prompt, Res};
+use crate::whisper::Segment;
 use chrono::{Local, TimeZone};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
@@ -148,6 +149,184 @@ fn free_path(folder: &Path, name: &str, ext: &str) -> PathBuf {
         i += 1;
     }
     p
+}
+
+fn mmss(ms: i64) -> String {
+    let s = ms.max(0) / 1000;
+    format!("{:02}:{:02}", s / 60, s % 60)
+}
+
+/// A screenshot or file added during a voice session, at `ms` into the recording.
+pub struct VoiceCapture {
+    pub ms: i64,
+    pub kind: String,
+    pub file_name: String,
+    pub path: String,
+}
+
+/// Index of the sentence being spoken at `ms` (the last one that started before it), or None before the first.
+pub fn place(segments: &[Segment], ms: i64) -> Option<usize> {
+    segments.iter().rposition(|s| s.start_ms <= ms)
+}
+
+/// Voice prompt markdown and its media, captures placed after the sentence they belong to.
+pub fn voice_markdown(
+    name: &str,
+    project: &str,
+    started_at: i64,
+    duration_ms: i64,
+    source: &str,
+    segments: &[Segment],
+    captures: &[VoiceCapture],
+) -> (String, Vec<MediaEntry>) {
+    let shots = captures.len();
+    let mut md = format!(
+        "# {name}\n\nVoice session · {project} · {} · {shots} screenshot{}\nStarted {}. Timecodes count from the start of the recording.\nTranscript: {source}",
+        mmss(duration_ms),
+        if shots == 1 { "" } else { "s" },
+        ymd_hm(started_at),
+    );
+    if shots > 0 {
+        md += &format!(
+            "\nMedia: {shots} file{} in media/, linked inline where they belong",
+            if shots == 1 { "" } else { "s" }
+        );
+    }
+    md += "\n\n---\n\n";
+    let mut media = vec![];
+    let mut add = |md: &mut String, c: &VoiceCapture| {
+        let n = media.len() + 1;
+        let tc = mmss(c.ms);
+        let ext = Path::new(&c.file_name)
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_else(|| "png".into());
+        let file = if c.kind == "image" {
+            format!("media/{n:02}_{}.{ext}", tc.replace(':', "-"))
+        } else {
+            format!("media/{n:02}_{}_{}", tc.replace(':', "-"), c.file_name)
+        };
+        if c.kind == "image" {
+            *md += &format!("![Screenshot at {tc}]({file})\n");
+        } else {
+            *md += &format!("[File at {tc}: {}]({file})\n", c.file_name);
+        }
+        media.push(MediaEntry {
+            name: file,
+            src: c.path.clone(),
+            kind: c.kind.clone(),
+        });
+    };
+    let mut sorted: Vec<&VoiceCapture> = captures.iter().collect();
+    sorted.sort_by_key(|c| c.ms);
+    for c in sorted.iter().filter(|c| place(segments, c.ms).is_none()) {
+        add(&mut md, c);
+    }
+    for (i, s) in segments.iter().enumerate() {
+        md += &format!("[{}] {}\n", mmss(s.start_ms), s.text);
+        for c in sorted.iter().filter(|c| place(segments, c.ms) == Some(i)) {
+            add(&mut md, c);
+        }
+    }
+    (md, media)
+}
+
+/// Saves a finished voice session as a prompt plus a voice card in the chat. The captures' attachments
+/// move onto the voice card; the audio is kept as `data/audio/<prompt id>.wav`.
+#[allow(clippy::too_many_arguments)]
+pub fn save_voice(
+    c: &mut Connection,
+    project_id: &str,
+    started_at: i64,
+    duration_ms: i64,
+    source: &str,
+    segments: &[Segment],
+    captures: &[(String, VoiceCapture)],
+    wav: &Path,
+    folder: &Path,
+) -> Res<Prompt> {
+    let p = db::project(c, project_id)?;
+    let name = prompt_name(&p.name, started_at);
+    let caps: Vec<VoiceCapture> = captures
+        .iter()
+        .map(|(_, v)| VoiceCapture {
+            ms: v.ms,
+            kind: v.kind.clone(),
+            file_name: v.file_name.clone(),
+            path: v.path.clone(),
+        })
+        .collect();
+    let (md, media) = voice_markdown(
+        &name,
+        &p.name,
+        started_at,
+        duration_ms,
+        source,
+        segments,
+        &caps,
+    );
+    std::fs::create_dir_all(folder)
+        .map_err(|e| format!("Could not create the prompt folder: {e}"))?;
+    let path = if media.is_empty() {
+        let path = free_path(folder, &name, "md");
+        std::fs::write(&path, &md).map_err(err)?;
+        path
+    } else {
+        let path = free_path(folder, &name, "zip");
+        write_zip(&path, &md, &media)?;
+        path
+    };
+    let pr = Prompt {
+        id: db::new_id(),
+        project_id: p.id.clone(),
+        project_name: p.name.clone(),
+        name,
+        kind: "voice".into(),
+        created_at: started_at,
+        pinned: false,
+        path: path.to_string_lossy().into(),
+        markdown: md,
+        media,
+        note_count: 0,
+        duration_ms: Some(duration_ms),
+        bytes: file_size(&path.to_string_lossy()),
+    };
+    let item_id = db::new_id();
+    let tx = c.transaction().map_err(err)?;
+    tx.execute(
+        "INSERT INTO prompt(id,project_id,project_name,name,kind,created_at,pinned,path,markdown,media_json,note_count,duration_ms)
+         VALUES(?1,?2,?3,?4,'voice',?5,0,?6,?7,?8,0,?9)",
+        params![
+            pr.id, pr.project_id, pr.project_name, pr.name, pr.created_at, pr.path, pr.markdown,
+            serde_json::to_string(&pr.media).map_err(err)?, duration_ms
+        ],
+    )
+    .map_err(err)?;
+    tx.execute(
+        "INSERT INTO item(id,project_id,kind,text,created_at,used_by,voice_ms,voice_captures) VALUES(?1,?2,'voice','',?3,?4,?5,?6)",
+        params![item_id, project_id, started_at, pr.id, duration_ms, captures.len() as i64],
+    )
+    .map_err(err)?;
+    for (i, (att_id, _)) in captures.iter().enumerate() {
+        tx.execute(
+            "UPDATE attachment SET item_id=?1, sort=?2 WHERE id=?3",
+            params![item_id, i as i64, att_id],
+        )
+        .map_err(err)?;
+    }
+    tx.commit().map_err(err)?;
+    if wav.exists() {
+        let dest = audio_path(&pr.id);
+        if std::fs::rename(wav, &dest).is_err() && std::fs::copy(wav, &dest).is_ok() {
+            let _ = std::fs::remove_file(wav);
+        }
+    }
+    Ok(pr)
+}
+
+/// Where a voice prompt keeps its recording.
+pub fn audio_path(prompt_id: &str) -> PathBuf {
+    crate::paths::audio_dir().join(format!("{prompt_id}.wav"))
 }
 
 pub fn write_zip(path: &Path, md: &str, media: &[MediaEntry]) -> Res<()> {
@@ -308,6 +487,17 @@ pub fn set_pinned(c: &Connection, id: &str, pinned: bool) -> Res<Prompt> {
 /// Deletes the prompt file and record. Its notes become active again; a voice prompt also loses its voice card.
 pub fn delete(c: &mut Connection, id: &str) -> Res<()> {
     let pr = get(c, id)?;
+    let voice_files: Vec<String> = {
+        let mut s = c
+            .prepare("SELECT a.path FROM attachment a JOIN item i ON a.item_id=i.id WHERE i.used_by=?1 AND i.kind='voice'")
+            .map_err(err)?;
+        let v = s
+            .query_map([id], |r| r.get(0))
+            .map_err(err)?
+            .collect::<Result<Vec<String>, _>>()
+            .map_err(err)?;
+        v
+    };
     let tx = c.transaction().map_err(err)?;
     tx.execute("DELETE FROM item WHERE used_by=?1 AND kind='voice'", [id])
         .map_err(err)?;
@@ -317,12 +507,56 @@ pub fn delete(c: &mut Connection, id: &str) -> Res<()> {
         .map_err(err)?;
     tx.commit().map_err(err)?;
     let _ = std::fs::remove_file(&pr.path);
+    for f in voice_files {
+        let _ = std::fs::remove_file(f);
+    }
+    let _ = std::fs::remove_file(audio_path(id));
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn seg(ms: i64, t: &str) -> Segment {
+        Segment {
+            start_ms: ms,
+            text: t.into(),
+        }
+    }
+
+    #[test]
+    fn voice_captures_follow_their_sentence() {
+        let segs = [
+            seg(0, "Ok, nå tester jeg."),
+            seg(9000, "Knappen blir grå."),
+            seg(20000, "Ferdig."),
+        ];
+        let cap = |ms, f: &str| VoiceCapture {
+            ms,
+            kind: "image".into(),
+            file_name: f.into(),
+            path: "x".into(),
+        };
+        let caps = [cap(14_500, "a.png"), cap(0, "b.jpg")];
+        let (md, media) = voice_markdown(
+            "P_2026-12-09_22-00",
+            "P",
+            0,
+            25_000,
+            "Whisper (small)",
+            &segs,
+            &caps,
+        );
+        assert_eq!(place(&segs, 14_500), Some(1));
+        assert_eq!(media[0].name, "media/01_00-00.jpg");
+        assert_eq!(media[1].name, "media/02_00-14.png");
+        let i_seg = md.find("[00:09] Knappen").unwrap();
+        let i_cap = md.find("![Screenshot at 00:14]").unwrap();
+        let i_next = md.find("[00:20] Ferdig").unwrap();
+        assert!(i_seg < i_cap && i_cap < i_next);
+        assert!(md.contains("Media: 2 files in media/"));
+    }
 
     #[test]
     fn name_has_no_colons() {

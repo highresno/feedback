@@ -28,9 +28,13 @@ uuid = { version = "1", features = ["v4"] }
 chrono = "0.4"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 dirs = "5"
+cpal = "0.15"
+hound = "3"
+ureq = { version = "2", features = ["json"] }
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5"
+keyring = { version = "3", features = ["windows-native"] }
 
 [features]
 # The app is built with plain `cargo build` (setup.ps1 and the updater), not the Tauri CLI,

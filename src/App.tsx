@@ -13,6 +13,8 @@ import { UpdateButton } from "./features/updates/UpdateButton";
 import { closePop, useUpdates } from "./features/updates/updates";
 import { WindowControls } from "./features/shared/WindowControls";
 import { Layers } from "./features/shared/Layers";
+import { VoiceOverlay } from "./features/voice/VoiceOverlay";
+import { voiceOpen } from "./features/voice/voice";
 import { openDialog } from "./state/actions";
 
 function FirstRun() {
@@ -76,6 +78,7 @@ function useKeys() {
           return;
         }
       }
+      if (voiceOpen()) return;
       if (e.key === "Escape") {
         if (s.menu) return setState({ menu: null });
         if (s.filterOpen) return setState({ filterOpen: false });
@@ -153,6 +156,7 @@ export function App() {
           )}
         </main>
       </div>
+      <VoiceOverlay />
       <Layers />
     </div>
   );

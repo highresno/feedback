@@ -17,6 +17,14 @@ pub fn data_dir() -> PathBuf {
 pub fn media_dir() -> PathBuf {
     data_dir().join("media")
 }
+/// Voice session recordings, kept 30 days with their prompt (not in the zip).
+pub fn audio_dir() -> PathBuf {
+    data_dir().join("audio")
+}
+/// whisper-cli.exe and the downloaded models.
+pub fn whisper_dir() -> PathBuf {
+    root().join("whisper")
+}
 pub fn db_path() -> PathBuf {
     data_dir().join("feedback.db")
 }
@@ -38,7 +46,7 @@ pub fn default_prompt_folder() -> PathBuf {
 }
 
 pub fn ensure() -> std::io::Result<()> {
-    for d in [data_dir(), media_dir(), state_dir()] {
+    for d in [data_dir(), media_dir(), audio_dir(), state_dir()] {
         std::fs::create_dir_all(d)?;
     }
     Ok(())

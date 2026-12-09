@@ -22,6 +22,7 @@ import {
 } from "../../state/actions";
 import { Avatar } from "../shared/Avatar";
 import { Feed } from "./Feed";
+import { startVoice, voiceOpen } from "../voice/voice";
 import { SearchBox } from "./SearchBox";
 
 export const COMPOSER_ID = "ta";
@@ -117,6 +118,7 @@ function Composer({
               }
             }}
             onPaste={(e) => {
+              if (voiceOpen()) return;
               const files = [...e.clipboardData.files];
               if (files.length) {
                 e.preventDefault();
@@ -124,6 +126,15 @@ function Composer({
               }
             }}
           />
+          <button
+            className="ib"
+            type="button"
+            aria-label={L.voice.record}
+            title={L.voice.record}
+            onClick={() => void startVoice()}
+          >
+            <Icon name="mic" />
+          </button>
           <button
             className="send"
             type="button"

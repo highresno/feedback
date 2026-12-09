@@ -13,6 +13,7 @@ import "./ui/app.css";
 import { App } from "./App";
 import { loadAll, toast } from "./state/actions";
 import { initUpdates } from "./features/updates/updates";
+import { resumeVoice } from "./features/voice/voice";
 import { L } from "./ui/labels";
 
 createRoot(document.getElementById("root")!).render(
@@ -28,3 +29,4 @@ addEventListener("contextmenu", (e) => {
 
 loadAll().catch((e) => toast({ title: L.toast.error, body: String(e) }));
 initUpdates().catch(() => {});
+resumeVoice().catch(() => {});
