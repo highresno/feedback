@@ -31,3 +31,9 @@ dirs = "5"
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5"
+
+[features]
+# The app is built with plain `cargo build` (setup.ps1 and the updater), not the Tauri CLI,
+# so the window must load the bundled UI instead of the dev server on localhost:1420.
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
