@@ -1,0 +1,9 @@
+[workspace]
+members = ["src-tauri", "updater"]
+resolver = "2"
+
+[profile.release]
+# Fast incremental rebuilds on Magnus's PC matter more than the last few percent of speed
+incremental = true
+codegen-units = 16
+opt-level = 2

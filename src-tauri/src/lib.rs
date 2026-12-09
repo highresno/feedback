@@ -1,0 +1,310 @@
+//! Tauri commands. Each command is a thin wrapper over db.rs, prompts.rs, settings.rs or updater.rs.
+mod db;
+mod paths;
+mod platform;
+mod prompts;
+mod settings;
+mod updater;
+
+use db::{Attachment, Item, Project, ProjectPatch, ProjectSummary, Prompt, Res};
+use rusqlite::Connection;
+use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex};
+use tauri::Manager;
+
+pub struct AppState {
+    db: Mutex<Connection>,
+}
+
+static UPDATER: LazyLock<updater::Updater> = LazyLock::new(updater::Updater::default);
+
+type S<'a> = tauri::State<'a, AppState>;
+
+fn with<T>(s: &S, f: impl FnOnce(&mut Connection) -> Res<T>) -> Res<T> {
+    let mut c =
+        s.db.lock()
+            .map_err(|_| "The database is busy. Try again.".to_string())?;
+    f(&mut c)
+}
+
+// ---------- projects ----------
+
+#[tauri::command]
+fn list_projects(s: S) -> Res<Vec<Project>> {
+    with(&s, |c| db::projects(c))
+}
+#[tauri::command]
+fn project_summaries(s: S) -> Res<Vec<ProjectSummary>> {
+    with(&s, |c| db::summaries(c))
+}
+#[tauri::command]
+fn create_project(s: S, name: String, icon: Option<String>) -> Res<Project> {
+    with(&s, |c| db::create_project(c, &name, icon))
+}
+#[tauri::command]
+fn update_project(s: S, id: String, patch: ProjectPatch) -> Res<Project> {
+    with(&s, |c| db::update_project(c, &id, patch))
+}
+
+// ---------- notes ----------
+
+#[tauri::command]
+fn list_items(s: S, project_id: String) -> Res<Vec<Item>> {
+    with(&s, |c| db::items(c, &project_id))
+}
+#[tauri::command]
+fn add_note(s: S, project_id: String, text: String, attachment_ids: Vec<String>) -> Res<Item> {
+    with(&s, |c| db::add_note(c, &project_id, &text, &attachment_ids))
+}
+#[tauri::command]
+fn update_note(s: S, id: String, text: String) -> Res<Item> {
+    with(&s, |c| db::update_note(c, &id, &text))
+}
+#[tauri::command]
+fn delete_notes(s: S, ids: Vec<String>) -> Res<usize> {
+    with(&s, |c| db::delete_notes(c, &ids))
+}
+
+/// Raw body = file bytes, header `x-name` = URI-encoded file name. Avoids JSON-encoding images.
+#[tauri::command]
+fn save_attachment(s: S, request: tauri::ipc::Request) -> Res<Attachment> {
+    let name = request
+        .headers()
+        .get("x-name")
+        .and_then(|v| v.to_str().ok())
+        .map(percent_decode)
+        .unwrap_or_else(|| "file".into());
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Expected file bytes".into());
+    };
+    with(&s, |c| {
+        db::add_attachment(c, &name, bytes, &paths::media_dir())
+    })
+}
+#[tauri::command]
+fn discard_attachment(s: S, id: String) -> Res<()> {
+    with(&s, |c| db::discard_attachment(c, &id))
+}
+/// Image hover tool "Save image": copies it to Downloads and returns the new path.
+#[tauri::command]
+fn save_attachment_copy(s: S, id: String) -> Res<String> {
+    let a = with(&s, |c| db::attachment(c, &id))?;
+    let dir = dirs::download_dir().unwrap_or_else(paths::root);
+    let mut target = dir.join(&a.file_name);
+    let mut i = 2;
+    while target.exists() {
+        let p = PathBuf::from(&a.file_name);
+        let stem = p
+            .file_stem()
+            .map(|x| x.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let ext = p
+            .extension()
+            .map(|x| format!(".{}", x.to_string_lossy()))
+            .unwrap_or_default();
+        target = dir.join(format!("{stem} ({i}){ext}"));
+        i += 1;
+    }
+    std::fs::copy(&a.path, &target).map_err(db::err)?;
+    Ok(target.to_string_lossy().into())
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into()
+}
+
+// ---------- prompts ----------
+
+#[tauri::command]
+fn prompt_plan(s: S, project_id: String) -> Res<prompts::Plan> {
+    with(&s, |c| prompts::plan(c, &project_id))
+}
+/// Builds the prompt and puts it on the clipboard: text for text prompts, the zip file for zips.
+#[tauri::command]
+fn build_prompt(app: tauri::AppHandle, s: S, project_id: String) -> Res<Prompt> {
+    let pr = with(&s, |c| {
+        let folder = PathBuf::from(settings::load(c)?.prompt_folder);
+        prompts::build(c, &project_id, &folder)
+    })?;
+    copy_prompt_to_clipboard(&app, &pr)?;
+    Ok(pr)
+}
+fn copy_prompt_to_clipboard(app: &tauri::AppHandle, pr: &Prompt) -> Res<()> {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+    if pr.kind == "text" {
+        app.clipboard()
+            .write_text(pr.markdown.clone())
+            .map_err(db::err)
+    } else {
+        platform::copy_files(&[pr.path.clone()])
+    }
+}
+#[tauri::command]
+fn list_prompts(s: S) -> Res<Vec<Prompt>> {
+    with(&s, |c| prompts::list(c))
+}
+#[tauri::command]
+fn copy_prompt(app: tauri::AppHandle, s: S, id: String) -> Res<()> {
+    let pr = with(&s, |c| prompts::get(c, &id))?;
+    copy_prompt_to_clipboard(&app, &pr)
+}
+#[tauri::command]
+fn copy_files(paths: Vec<String>) -> Res<()> {
+    platform::copy_files(&paths)
+}
+#[tauri::command]
+fn set_prompt_pinned(s: S, id: String, pinned: bool) -> Res<Prompt> {
+    with(&s, |c| prompts::set_pinned(c, &id, pinned))
+}
+#[tauri::command]
+fn delete_prompt(s: S, id: String) -> Res<()> {
+    with(&s, |c| prompts::delete(c, &id))
+}
+
+// ---------- settings ----------
+
+#[tauri::command]
+fn get_settings(s: S) -> Res<settings::Settings> {
+    with(&s, |c| settings::load(c))
+}
+#[tauri::command]
+fn save_settings(s: S, value: settings::Settings) -> Res<settings::Settings> {
+    with(&s, |c| settings::save(c, &value))
+}
+
+// ---------- updates ----------
+
+#[tauri::command]
+fn update_status() -> updater::Status {
+    updater::status(&UPDATER)
+}
+#[tauri::command]
+async fn update_check() -> Res<updater::Status> {
+    tauri::async_runtime::spawn_blocking(|| updater::check(&UPDATER))
+        .await
+        .map_err(db::err)?
+}
+#[tauri::command]
+fn update_start(app: tauri::AppHandle) {
+    updater::start(app, &UPDATER);
+}
+#[tauri::command]
+fn update_cancel() {
+    UPDATER
+        .cancel
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+}
+#[tauri::command]
+fn update_dismiss() {
+    *UPDATER.notice.lock().unwrap() = None;
+}
+#[tauri::command]
+fn app_ready() {
+    updater::mark_healthy();
+}
+
+/// `feedback.exe --self-test`: opens a copy of the real database and runs migrations. Used by the updater.
+fn self_test() -> i32 {
+    let dir = std::env::temp_dir().join(format!("feedback-selftest-{}", db::new_id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let copy = dir.join("feedback.db");
+    if paths::db_path().exists() {
+        if let Err(e) = std::fs::copy(paths::db_path(), &copy) {
+            eprintln!("copy failed: {e}");
+            return 1;
+        }
+    }
+    let r = db::open(&copy).and_then(|c| {
+        db::projects(&c)?;
+        settings::load(&c)?;
+        Ok(())
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    match r {
+        Ok(()) => {
+            println!("self-test ok {}", updater::COMMIT);
+            0
+        }
+        Err(e) => {
+            eprintln!("self-test failed: {e}");
+            1
+        }
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    if std::env::args().any(|a| a == "--self-test") {
+        std::process::exit(self_test());
+    }
+    paths::ensure().expect("Could not create the Feedback data folder");
+    let conn = db::open(&paths::db_path()).expect("Could not open the Feedback database");
+    let _ = db::clean_orphans(&conn);
+    let mut conn = conn;
+    let _ = prompts::purge_expired(&mut conn);
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_drag::init())
+        .manage(AppState {
+            db: Mutex::new(conn),
+        })
+        .setup(|app| {
+            updater::on_start(&UPDATER);
+            // Expired prompts are removed every hour while the app runs
+            let handle = app.handle().clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+                let st = handle.state::<AppState>();
+                if let Ok(mut c) = st.db.lock() {
+                    let _ = prompts::purge_expired(&mut c);
+                };
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            list_projects,
+            project_summaries,
+            create_project,
+            update_project,
+            list_items,
+            add_note,
+            update_note,
+            delete_notes,
+            save_attachment,
+            discard_attachment,
+            save_attachment_copy,
+            prompt_plan,
+            build_prompt,
+            list_prompts,
+            copy_prompt,
+            copy_files,
+            set_prompt_pinned,
+            delete_prompt,
+            get_settings,
+            save_settings,
+            update_status,
+            update_check,
+            update_start,
+            update_cancel,
+            update_dismiss,
+            app_ready
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Feedback");
+}

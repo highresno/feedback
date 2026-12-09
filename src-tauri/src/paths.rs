@@ -1,0 +1,45 @@
+//! Where Feedback keeps things on disk. One place, so every module agrees.
+use std::path::PathBuf;
+
+/// `%LOCALAPPDATA%\Feedback`, or `FEEDBACK_ROOT` when set (tests, dev).
+pub fn root() -> PathBuf {
+    if let Ok(r) = std::env::var("FEEDBACK_ROOT") {
+        return PathBuf::from(r);
+    }
+    dirs::data_local_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Feedback")
+}
+
+pub fn data_dir() -> PathBuf {
+    root().join("data")
+}
+pub fn media_dir() -> PathBuf {
+    data_dir().join("media")
+}
+pub fn db_path() -> PathBuf {
+    data_dir().join("feedback.db")
+}
+/// Git checkout the app is built from (made by setup.ps1).
+pub fn src_dir() -> PathBuf {
+    root().join("src")
+}
+pub fn app_dir() -> PathBuf {
+    root().join("app")
+}
+pub fn state_dir() -> PathBuf {
+    root().join("state")
+}
+pub fn default_prompt_folder() -> PathBuf {
+    dirs::document_dir()
+        .unwrap_or_else(|| root())
+        .join("Feedback")
+        .join("Prompts")
+}
+
+pub fn ensure() -> std::io::Result<()> {
+    for d in [data_dir(), media_dir(), state_dir()] {
+        std::fs::create_dir_all(d)?;
+    }
+    Ok(())
+}

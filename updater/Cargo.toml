@@ -1,0 +1,7 @@
+[package]
+name = "feedback-updater"
+version = "0.1.0"
+edition = "2021"
+description = "Swaps Feedback's exe while the app is closed and rolls back if the new one does not start"
+
+[dependencies]
