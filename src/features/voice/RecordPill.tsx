@@ -44,7 +44,8 @@ export function RecordPill() {
   }, [n]);
 
   const recording = s?.phase === "recording";
-  const expanded = open || projOpen || !recording || !!done;
+  const noSound = recording && !!s?.noSound;
+  const expanded = open || projOpen || !recording || !!done || noSound;
 
   // Controls open away from the nearest screen edge (below in the top half, above in the bottom)
   useEffect(() => {
@@ -105,17 +106,24 @@ export function RecordPill() {
       <>
         <span className={"recdot" + (s.paused ? " off" : "")} />
         <span className="timer tnum">{mmss(s.elapsedMs)}</span>
-        <div
-          className={"wave sm" + (s.paused ? " off" : "")}
-          aria-hidden="true"
-        >
-          {bars.map((l, i) => (
-            <i
-              key={i}
-              style={{ height: (s.paused ? 12 : 12 + l * 88) + "%" }}
-            />
-          ))}
-        </div>
+        {noSound ? (
+          <span className="mnosound" role="alert" title={L.voice.noSound}>
+            <Icon name="mic" size={15} />
+            {L.pill.noSound}
+          </span>
+        ) : (
+          <div
+            className={"wave sm" + (s.paused ? " off" : "")}
+            aria-hidden="true"
+          >
+            {bars.map((l, i) => (
+              <i
+                key={i}
+                style={{ height: (s.paused ? 12 : 12 + l * 88) + "%" }}
+              />
+            ))}
+          </div>
+        )}
         <button
           className="mproj"
           type="button"
@@ -192,7 +200,8 @@ export function RecordPill() {
           "mini" +
           (expanded ? " open" : "") +
           (flash ? " ping" : "") +
-          (s?.paused ? " paused" : "")
+          (s?.paused ? " paused" : "") +
+          (noSound ? " nosound" : "")
         }
         role="status"
         aria-label={L.pill.label}

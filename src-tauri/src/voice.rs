@@ -45,6 +45,8 @@ pub struct Status {
     pub paused: bool,
     pub elapsed_ms: i64,
     pub level: f32,
+    /// The microphone has given no signal for a while (muted or off)
+    pub no_sound: bool,
     pub live: Vec<Segment>,
     pub captures: Vec<Capture>,
     /// Whisper download while recording (first use)
@@ -173,6 +175,13 @@ fn spawn_live(
                 continue;
             }
             let samples = tap.slice(cut, now);
+            if audio::is_silent(&samples) {
+                cut = now;
+                if last {
+                    break;
+                }
+                continue;
+            }
             if audio::write_wav(&wav, &samples).is_err() {
                 continue;
             }
@@ -204,6 +213,7 @@ pub fn status() -> Result<Status, String> {
             paused: false,
             elapsed_ms: 0,
             level: 0.0,
+            no_sound: false,
             live: vec![],
             captures: vec![],
             download: Default::default(),
@@ -215,9 +225,15 @@ pub fn status() -> Result<Status, String> {
         });
     };
     let sh = s.shared.lock().unwrap();
-    let (elapsed, level, paused, mic_error) = match &s.recorder {
-        Some(r) => (r.elapsed_ms(), r.level(), r.paused(), r.error()),
-        None => (s.duration_ms, 0.0, false, None),
+    let (elapsed, level, paused, mic_error, no_sound) = match &s.recorder {
+        Some(r) => (
+            r.elapsed_ms(),
+            r.level(),
+            r.paused(),
+            r.error(),
+            r.no_sound(),
+        ),
+        None => (s.duration_ms, 0.0, false, None, false),
     };
     Ok(Status {
         active: true,
@@ -228,6 +244,7 @@ pub fn status() -> Result<Status, String> {
         paused,
         elapsed_ms: elapsed,
         level,
+        no_sound,
         live: sh.live.clone(),
         captures: s.captures.clone(),
         download: whisper::DOWNLOAD.lock().unwrap().clone(),
@@ -409,6 +426,10 @@ impl Transcriber<'_> {
         set: &dyn Fn(f32, String),
     ) -> Result<(Vec<Segment>, &'static str, Option<String>), ()> {
         let (model, lang, cancel) = (self.model, self.lang, self.cancel);
+        if audio::wav_is_silent(wav) {
+            let msg = "No sound was recorded. Check that the microphone is on and not muted.";
+            return Ok((Vec::new(), "live", Some(msg.into())));
+        }
         let local = || -> Result<Vec<Segment>, String> {
             // A download of another model may be running: wait for it, then fetch ours.
             for _ in 0..3 {

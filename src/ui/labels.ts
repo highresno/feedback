@@ -109,6 +109,7 @@ export const L = {
     stopKey: (k: string) => `Stop (${k})`,
     transcribing: "Transcribing",
     copied: "Prompt copied",
+    noSound: "No sound from the microphone",
   },
   voice: {
     record: "Record voice session",
@@ -123,6 +124,7 @@ export const L = {
     live: "Live transcript",
     listening: "Listening…",
     liveLag: "Text appears a few seconds after you speak.",
+    noSound: "No sound from the microphone. Check that it is on and not muted.",
     downloading: (pct: number, detail: string) =>
       `${detail} ${Math.round(pct * 100)}%. The live transcript starts when it is ready.`,
     downloadFailed: (e: string) => "Whisper could not be downloaded: " + e,

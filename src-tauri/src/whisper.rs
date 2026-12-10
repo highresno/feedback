@@ -557,7 +557,27 @@ pub fn parse_cli_json(s: &str) -> Result<Vec<Segment>, String> {
                 text,
             })
         })
-        .collect())
+        .collect::<Vec<_>>())
+    .map(drop_repeats)
+}
+
+/// Whisper can get stuck repeating one sentence over silence or noise. The same sentence twice
+/// or more in a row is kept once.
+pub fn drop_repeats(segs: Vec<Segment>) -> Vec<Segment> {
+    let norm = |t: &str| {
+        t.to_lowercase()
+            .chars()
+            .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+            .collect::<String>()
+    };
+    let mut out: Vec<Segment> = Vec::new();
+    for s in segs {
+        if out.last().is_some_and(|l| norm(&l.text) == norm(&s.text)) {
+            continue;
+        }
+        out.push(s);
+    }
+    out
 }
 
 /// Drops Whisper's markers for silence and noise.
@@ -682,5 +702,26 @@ mod tests {
         assert!(super::is_cuda_asset("whisper-cublas-12.2.0-bin-x64.zip"));
         assert!(!super::is_cuda_asset("whisper-bin-win-cuda-13.4-arm64.zip"));
         assert!(!super::is_cuda_asset("whisper-bin-x64.zip"));
+    }
+}
+
+#[cfg(test)]
+mod repeat_tests {
+    use super::*;
+
+    #[test]
+    fn a_sentence_repeated_in_a_row_is_kept_once() {
+        let seg = |ms, t: &str| Segment {
+            start_ms: ms,
+            text: t.into(),
+        };
+        let out = drop_repeats(vec![
+            seg(0, "Og det er en som skal gjøre det."),
+            seg(2000, "og det er en som skal gjøre det"),
+            seg(4000, "Hei."),
+            seg(6000, "Og det er en som skal gjøre det."),
+        ]);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[1].start_ms, 4000);
     }
 }

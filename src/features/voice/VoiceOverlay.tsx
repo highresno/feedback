@@ -181,6 +181,11 @@ function Recording({
       <div className="vbody">
         <div className="vtx" ref={box}>
           <div className="lab">{L.voice.live}</div>
+          {s.noSound && (
+            <div className="alert warn" role="alert">
+              <p>{L.voice.noSound}</p>
+            </div>
+          )}
           {s.notice && (
             <div className="alert warn" role="alert">
               <p>{s.notice}</p>

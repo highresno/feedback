@@ -156,6 +156,8 @@ export interface VoiceStatus {
   paused: boolean;
   elapsedMs: number;
   level: number;
+  /** The microphone has given no signal for a while (muted or off) */
+  noSound: boolean;
   live: Segment[];
   captures: Capture[];
   download: DownloadState;

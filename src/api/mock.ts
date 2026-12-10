@@ -380,6 +380,7 @@ const idle: VoiceStatus = {
   paused: false,
   elapsedMs: 0,
   level: 0,
+  noSound: false,
   live: [],
   captures: [],
   download: { running: false, pct: 1, detail: "", error: null },

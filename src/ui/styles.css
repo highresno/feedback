@@ -1040,6 +1040,18 @@ kbd {
   box-shadow: none;
   animation: none;
 }
+.mini.nosound .mline i {
+  background: var(--warning);
+  box-shadow: none;
+}
+.mnosound {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--warning);
+  font-size: 13px;
+  white-space: nowrap;
+}
 .mini.ping .mline i {
   background: var(--accent);
   box-shadow: 0 0 12px var(--accent);

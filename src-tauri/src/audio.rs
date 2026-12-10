@@ -43,8 +43,16 @@ impl Resampler {
 struct Shared {
     samples: Vec<f32>,
     level: f32,
+    /// Samples recorded when the microphone last gave any signal at all
+    heard_at: usize,
     error: Option<String>,
 }
+
+/// A working microphone always picks up some room noise; below this it gives nothing (muted).
+const DEAD: f32 = 0.0003;
+/// How long the microphone may give nothing before the user is told. Long, so quiet stretches
+/// while testing something are fine.
+const NO_SOUND_MS: usize = 10_000;
 
 pub struct Recorder {
     shared: Arc<Mutex<Shared>>,
@@ -124,6 +132,11 @@ impl Recorder {
             self.shared.lock().unwrap().level
         }
     }
+    /// True when the microphone has given no signal for a while (muted or turned off).
+    pub fn no_sound(&self) -> bool {
+        let s = self.shared.lock().unwrap();
+        !self.paused() && s.samples.len() - s.heard_at > NO_SOUND_MS * RATE as usize / 1000
+    }
     pub fn error(&self) -> Option<String> {
         self.shared.lock().unwrap().error.clone()
     }
@@ -172,6 +185,9 @@ fn open_stream(
         if !paused.load(Ordering::SeqCst) {
             rs.push(&mono, &mut s.samples);
         }
+        if rms > DEAD || paused.load(Ordering::SeqCst) {
+            s.heard_at = s.samples.len();
+        }
     };
     let sc: cpal::StreamConfig = cfg.clone().into();
     let stream = match cfg.sample_format() {
@@ -217,8 +233,52 @@ fn open_stream(
     Ok(stream)
 }
 
-/// Writes 16 kHz mono 16-bit WAV.
+/// Gain for a quiet microphone: the loudest sounds (ignoring the top 0.1 %, such as clicks) are
+/// brought up to 90 %, at most 20x. Whisper invents text ("Og det er en som skal gjøre det.")
+/// when speech is very faint. Pure silence is left alone.
+pub fn gain(samples: &[f32]) -> f32 {
+    let peak = peak(samples);
+    if peak < SILENT {
+        1.0
+    } else {
+        (0.9 / peak).clamp(1.0, 20.0)
+    }
+}
+
+/// Below this the microphone is off or muted. Whisper then invents a sentence and repeats it.
+const SILENT: f32 = 0.002;
+
+pub fn is_silent(samples: &[f32]) -> bool {
+    peak(samples) < SILENT
+}
+
+/// True when a saved recording has no sound (or cannot be read).
+pub fn wav_is_silent(path: &Path) -> bool {
+    let Ok(r) = hound::WavReader::open(path) else {
+        return false;
+    };
+    let s: Vec<f32> = r
+        .into_samples::<i16>()
+        .filter_map(|x| x.ok())
+        .map(|x| x as f32 / 32768.0)
+        .collect();
+    is_silent(&s)
+}
+
+/// The loudest level, ignoring the top 0.1 % (clicks).
+fn peak(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let mut abs: Vec<f32> = samples.iter().map(|x| x.abs()).collect();
+    let k = (abs.len() as f64 * 0.999) as usize;
+    let k = k.min(abs.len() - 1);
+    *abs.select_nth_unstable_by(k, |a, b| a.total_cmp(b)).1
+}
+
+/// 16 kHz mono 16-bit WAV, made louder first when the microphone was quiet (see `gain`).
 pub fn write_wav(path: &Path, samples: &[f32]) -> Result<(), String> {
+    let g = gain(samples);
     let spec = hound::WavSpec {
         channels: 1,
         sample_rate: RATE,
@@ -227,7 +287,7 @@ pub fn write_wav(path: &Path, samples: &[f32]) -> Result<(), String> {
     };
     let mut w = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
     for &s in samples {
-        w.write_sample((s.clamp(-1.0, 1.0) * 32767.0) as i16)
+        w.write_sample(((s * g).clamp(-1.0, 1.0) * 32767.0) as i16)
             .map_err(|e| e.to_string())?;
     }
     w.finalize().map_err(|e| e.to_string())
@@ -235,6 +295,16 @@ pub fn write_wav(path: &Path, samples: &[f32]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn quiet_audio_is_made_louder_but_silence_is_not() {
+        let quiet: Vec<f32> = (0..16000).map(|i| (i as f32 * 0.05).sin() * 0.05).collect();
+        assert!((super::gain(&quiet) - 18.0).abs() < 0.5);
+        assert_eq!(super::gain(&vec![0.0005; 1000]), 1.0);
+        assert_eq!(super::gain(&vec![0.95; 1000]), 1.0);
+        assert!(super::is_silent(&vec![0.0005; 1000]));
+        assert!(!super::is_silent(&quiet));
+    }
+
     use super::*;
 
     #[test]
