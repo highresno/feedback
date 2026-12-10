@@ -487,6 +487,7 @@ pub fn run() {
     }
     paths::ensure().expect("Could not create the Feedback data folder");
     voice::clean_leftovers();
+    std::thread::spawn(whisper::move_old_folder);
     let conn = db::open(&paths::db_path()).expect("Could not open the Feedback database");
     let _ = db::clean_orphans(&conn);
     let mut conn = conn;

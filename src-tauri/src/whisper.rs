@@ -39,7 +39,7 @@ pub fn lang_code(l: &str) -> &'static str {
 }
 
 pub fn model_path(model: &str) -> PathBuf {
-    paths::whisper_dir().join(format!("ggml-{model}.bin"))
+    paths::whisper_models_dir().join(format!("ggml-{model}.bin"))
 }
 
 fn exe_name() -> &'static str {
@@ -51,16 +51,21 @@ fn exe_name() -> &'static str {
 }
 
 /// whisper-cli inside the downloaded release (its folder layout has changed between releases).
+static CLI: Mutex<Option<PathBuf>> = Mutex::new(None);
+
 pub fn cli_path() -> Option<PathBuf> {
-    static FOUND: Mutex<Option<PathBuf>> = Mutex::new(None);
-    if let Some(p) = FOUND.lock().unwrap().clone() {
+    if let Some(p) = CLI.lock().unwrap().clone() {
         if p.exists() {
             return Some(p);
         }
     }
     let p = find_cli();
-    *FOUND.lock().unwrap() = p.clone();
+    *CLI.lock().unwrap() = p.clone();
     p
+}
+
+fn forget_cli() {
+    *CLI.lock().unwrap() = None;
 }
 
 fn find_cli() -> Option<PathBuf> {
@@ -138,7 +143,9 @@ pub fn ensure_in_background(model: &str) {
 
 fn ensure(model: &str) -> Result<(), String> {
     let dir = paths::whisper_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(paths::whisper_models_dir()).map_err(|e| e.to_string())?;
+    // Another app may be downloading into the shared folder right now
+    let _lock = SharedLock::take(&dir, model)?;
     if cli_path().is_none() {
         if !cfg!(windows) {
             return Err("Whisper on this PC is only set up automatically on Windows.".into());
@@ -154,15 +161,20 @@ fn ensure(model: &str) -> Result<(), String> {
         let url = find_asset(&rels)
             .ok_or("The Whisper download was not found on GitHub.")?
             .to_string();
-        let zip = dir.join("whisper-bin.zip");
+        let zip = dir.join(format!("whisper-bin-{}.zip", std::process::id()));
         download(&url, &zip, 0.0, 0.1, "Downloading Whisper")?;
         let bin = dir.join("bin");
-        let _ = std::fs::remove_dir_all(&bin);
+        let tmp = dir.join(format!("bin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
         let f = std::fs::File::open(&zip).map_err(|e| e.to_string())?;
-        zip::ZipArchive::new(f)
-            .and_then(|mut z| z.extract(&bin))
-            .map_err(|e| format!("Could not unpack Whisper: {e}"))?;
+        let unpacked = zip::ZipArchive::new(f)
+            .and_then(|mut z| z.extract(&tmp))
+            .map_err(|e| format!("Could not unpack Whisper: {e}"));
         let _ = std::fs::remove_file(&zip);
+        unpacked?;
+        let _ = std::fs::remove_dir_all(&bin);
+        std::fs::rename(&tmp, &bin).map_err(|e| format!("Could not set up Whisper: {e}"))?;
+        forget_cli();
         if cli_path().is_none() {
             return Err("The Whisper download did not contain whisper-cli.exe.".into());
         }
@@ -171,7 +183,7 @@ fn ensure(model: &str) -> Result<(), String> {
     if !mp.exists() {
         let url =
             format!("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-{model}.bin");
-        let part = mp.with_extension("part");
+        let part = mp.with_extension(format!("part{}", std::process::id()));
         download(
             &url,
             &part,
@@ -183,6 +195,77 @@ fn ensure(model: &str) -> Result<(), String> {
     }
     set_dl(1.0, "Ready");
     Ok(())
+}
+
+/// A lock file in the shared Whisper folder, so two apps never download the same thing at once.
+/// The second app waits; a lock older than 30 minutes is treated as left behind by a crash.
+struct SharedLock(PathBuf);
+
+impl SharedLock {
+    fn take(dir: &Path, model: &str) -> Result<Self, String> {
+        let path = dir.join(".downloading");
+        let start = std::time::Instant::now();
+        loop {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(_) => return Ok(SharedLock(path)),
+                Err(_) => {
+                    let stale = std::fs::metadata(&path)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|a| a > std::time::Duration::from_secs(1800));
+                    if stale {
+                        let _ = std::fs::remove_file(&path);
+                        continue;
+                    }
+                    if start.elapsed() > std::time::Duration::from_secs(3600) {
+                        return Err("Another app has been setting up Whisper for an hour.".into());
+                    }
+                    set_dl(
+                        0.0,
+                        &format!("Waiting for another app to download Whisper ({model})"),
+                    );
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for SharedLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Moves Whisper from Feedback's own folder (before it was shared) into `%LOCALAPPDATA%\Whisper`,
+/// so nothing is downloaded twice.
+pub fn move_old_folder() {
+    let old = paths::old_whisper_dir();
+    if !old.exists() || old == paths::whisper_dir() {
+        return;
+    }
+    let models = paths::whisper_models_dir();
+    let _ = std::fs::create_dir_all(&models);
+    let bin = paths::whisper_dir().join("bin");
+    if old.join("bin").exists() && !bin.exists() {
+        let _ = std::fs::rename(old.join("bin"), &bin);
+    }
+    if let Ok(dir) = std::fs::read_dir(&old) {
+        for e in dir.flatten() {
+            let name = e.file_name();
+            let n = name.to_string_lossy();
+            if n.starts_with("ggml-") && n.ends_with(".bin") && !models.join(&name).exists() {
+                let _ = std::fs::rename(e.path(), models.join(&name));
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&old);
+    forget_cli();
 }
 
 /// The download link of the first (newest) release that has the plain Windows x64 build.
@@ -241,9 +324,13 @@ pub fn transcribe(
         return Err(format!("The Whisper {model} model is not downloaded yet."));
     }
     let out_base = wav.with_extension("");
-    // whisper-cli opens files with narrow-char paths on Windows: run it from the Feedback folder with
+    // whisper-cli opens files with narrow-char paths on Windows: run it from %LOCALAPPDATA% with
     // relative paths, so letters like æøå in the Windows user name do not break it.
-    let root = paths::root();
+    let root = if std::env::var("FEEDBACK_ROOT").is_ok() {
+        paths::root()
+    } else {
+        paths::local()
+    };
     let rel = |p: &Path| {
         p.strip_prefix(&root)
             .map(|r| r.to_path_buf())

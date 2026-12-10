@@ -45,5 +45,5 @@ When Magnus uses a UI word, look it up here to find the code name before touchin
 | Start with Windows | `startWithWindows` | `settings.rs`, `platform::set_autostart` | Windows Run key, starts `--hidden` (tray only). |
 | Updates | `updater` | `src-tauri/src/updater.rs`, `src/features/updates/` | Only `main` (decision 0001). No channels in the UI. |
 | Theme | `theme` | `src/ui/theme.ts` | Windows / Light / Dark, in Settings (decision 0003). |
-| Whisper on this PC | `whisper` (engine `local`) | `src-tauri/src/whisper.rs` | whisper-cli.exe + model in `%LOCALAPPDATA%\Feedback\whisper`, downloaded on first use. |
+| Whisper on this PC | `whisper` (engine `local`) | `src-tauri/src/whisper.rs` | Shared by all apps: `%LOCALAPPDATA%\Whisper\bin` + `\models`, only what is missing is downloaded (decision 0004). |
 | OpenAI API | engine `api`, `apiFallback` | `whisper.rs` | Key in Windows Credential Manager (`platform::api_key`). |

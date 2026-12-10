@@ -6,9 +6,7 @@ pub fn root() -> PathBuf {
     if let Ok(r) = std::env::var("FEEDBACK_ROOT") {
         return PathBuf::from(r);
     }
-    dirs::data_local_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("Feedback")
+    local().join("Feedback")
 }
 
 pub fn data_dir() -> PathBuf {
@@ -21,9 +19,24 @@ pub fn media_dir() -> PathBuf {
 pub fn audio_dir() -> PathBuf {
     data_dir().join("audio")
 }
-/// whisper-cli.exe and the downloaded models.
+/// Whisper shared by all of Magnus's apps: `%LOCALAPPDATA%\Whisper\bin` (whisper-cli.exe) and
+/// `...\models` (ggml-*.bin). Each app only downloads what is missing. Under `FEEDBACK_ROOT` in tests.
 pub fn whisper_dir() -> PathBuf {
+    if std::env::var("FEEDBACK_ROOT").is_ok() {
+        return root().join("whisper");
+    }
+    local().join("Whisper")
+}
+pub fn whisper_models_dir() -> PathBuf {
+    whisper_dir().join("models")
+}
+/// Feedback's own Whisper folder before it was shared (moved on start).
+pub fn old_whisper_dir() -> PathBuf {
     root().join("whisper")
+}
+/// `%LOCALAPPDATA%`: the common parent of Feedback's data and the shared Whisper folder.
+pub fn local() -> PathBuf {
+    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir)
 }
 pub fn db_path() -> PathBuf {
     data_dir().join("feedback.db")
