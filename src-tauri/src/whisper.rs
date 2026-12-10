@@ -51,38 +51,79 @@ fn exe_name() -> &'static str {
 }
 
 /// whisper-cli inside the downloaded release (its folder layout has changed between releases).
+// The plain (CPU) build lives in `Whisper\bin\cpu`, the NVIDIA (CUDA) build in `Whisper\bin\cuda`.
+// The CUDA build is tried first; if it fails once, `bin\cuda\.failed` makes every app skip it.
+fn cpu_dir() -> PathBuf {
+    paths::whisper_dir().join("bin").join("cpu")
+}
+fn cuda_dir() -> PathBuf {
+    paths::whisper_dir().join("bin").join("cuda")
+}
+fn cuda_failed() -> bool {
+    cuda_dir().join(".failed").exists()
+}
+
 static CLI: Mutex<Option<PathBuf>> = Mutex::new(None);
 
+/// The CPU whisper-cli: always there once Whisper is set up.
 pub fn cli_path() -> Option<PathBuf> {
     if let Some(p) = CLI.lock().unwrap().clone() {
         if p.exists() {
             return Some(p);
         }
     }
-    let p = find_cli();
+    let p = find(&cpu_dir(), exe_name(), 4);
     *CLI.lock().unwrap() = p.clone();
     p
+}
+
+/// The NVIDIA whisper-cli, unless it is missing or failed before.
+fn cuda_cli() -> Option<PathBuf> {
+    if cuda_failed() {
+        return None;
+    }
+    find(&cuda_dir(), exe_name(), 4)
 }
 
 fn forget_cli() {
     *CLI.lock().unwrap() = None;
 }
 
-fn find_cli() -> Option<PathBuf> {
-    fn find(dir: &Path, name: &str, depth: u32) -> Option<PathBuf> {
-        for e in std::fs::read_dir(dir).ok()?.flatten() {
-            let p = e.path();
-            if p.is_dir() && depth > 0 {
-                if let Some(f) = find(&p, name, depth - 1) {
-                    return Some(f);
-                }
-            } else if p.file_name().map(|n| n == name).unwrap_or(false) {
-                return Some(p);
+fn find(dir: &Path, name: &str, depth: u32) -> Option<PathBuf> {
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        if p.is_dir() && depth > 0 {
+            if let Some(f) = find(&p, name, depth - 1) {
+                return Some(f);
             }
+        } else if p.file_name().map(|n| n == name).unwrap_or(false) {
+            return Some(p);
         }
-        None
     }
-    find(&paths::whisper_dir().join("bin"), exe_name(), 4)
+    None
+}
+
+/// An NVIDIA card whose driver can run the CUDA 12 build (driver 528 or newer).
+fn has_nvidia() -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    platform::command("nvidia-smi")
+        .args(["--query-gpu=driver_version", "--format=csv,noheader"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .next()?
+                .split('.')
+                .next()?
+                .trim()
+                .parse::<u32>()
+                .ok()
+        })
+        .is_some_and(|major| major >= 528)
 }
 
 pub fn ready(model: &str) -> bool {
@@ -146,39 +187,57 @@ fn ensure(model: &str) -> Result<(), String> {
     std::fs::create_dir_all(paths::whisper_models_dir()).map_err(|e| e.to_string())?;
     // Another app may be downloading into the shared folder right now
     let _lock = SharedLock::take(&dir, model)?;
+    let mut releases: Option<serde_json::Value> = None;
+    let mut rels = || -> Result<serde_json::Value, String> {
+        if releases.is_none() {
+            set_dl(0.0, "Finding Whisper");
+            releases = Some(
+                http()
+                    .get(RELEASES)
+                    .set("User-Agent", UA)
+                    .call()
+                    .map_err(|e| format!("Could not reach GitHub to download Whisper: {e}"))?
+                    .into_json()
+                    .map_err(|e| e.to_string())?,
+            );
+        }
+        Ok(releases.clone().unwrap())
+    };
     if cli_path().is_none() {
         if !cfg!(windows) {
             return Err("Whisper on this PC is only set up automatically on Windows.".into());
         }
-        set_dl(0.0, "Finding Whisper");
-        let rels: serde_json::Value = http()
-            .get(RELEASES)
-            .set("User-Agent", UA)
-            .call()
-            .map_err(|e| format!("Could not reach GitHub to download Whisper: {e}"))?
-            .into_json()
-            .map_err(|e| e.to_string())?;
-        let url = find_asset(&rels)
+        let r = rels()?;
+        let url = find_asset(&r, is_cpu_asset)
             .ok_or("The Whisper download was not found on GitHub.")?
             .to_string();
-        let zip = dir.join(format!("whisper-bin-{}.zip", std::process::id()));
-        download(&url, &zip, 0.0, 0.1, "Downloading Whisper")?;
-        let bin = dir.join("bin");
-        let tmp = dir.join(format!("bin-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        let f = std::fs::File::open(&zip).map_err(|e| e.to_string())?;
-        let unpacked = zip::ZipArchive::new(f)
-            .and_then(|mut z| z.extract(&tmp))
-            .map_err(|e| format!("Could not unpack Whisper: {e}"));
-        let _ = std::fs::remove_file(&zip);
-        unpacked?;
-        let _ = std::fs::remove_dir_all(&bin);
-        std::fs::rename(&tmp, &bin).map_err(|e| format!("Could not set up Whisper: {e}"))?;
+        install(&url, &cpu_dir(), 0.0, 0.05, "Downloading Whisper")?;
         forget_cli();
         if cli_path().is_none() {
             return Err("The Whisper download did not contain whisper-cli.exe.".into());
         }
     }
+    // The NVIDIA build is a bonus: if it can't be fetched, the CPU build is used
+    let model_from = if find(&cuda_dir(), exe_name(), 4).is_none() && !cuda_failed() && has_nvidia()
+    {
+        if let Some(url) = rels()
+            .ok()
+            .and_then(|r| find_asset(&r, is_cuda_asset).map(String::from))
+        {
+            if let Err(e) = install(
+                &url,
+                &cuda_dir(),
+                0.05,
+                0.4,
+                "Downloading Whisper for NVIDIA",
+            ) {
+                eprintln!("{e}");
+            }
+        }
+        0.4
+    } else {
+        0.05
+    };
     let mp = model_path(model);
     if !mp.exists() {
         let url =
@@ -187,7 +246,7 @@ fn ensure(model: &str) -> Result<(), String> {
         download(
             &url,
             &part,
-            0.1,
+            model_from,
             1.0,
             &format!("Downloading the {model} model"),
         )?;
@@ -253,7 +312,8 @@ pub fn move_old_folder() {
     let _ = std::fs::create_dir_all(&models);
     let bin = paths::whisper_dir().join("bin");
     if old.join("bin").exists() && !bin.exists() {
-        let _ = std::fs::rename(old.join("bin"), &bin);
+        let _ = std::fs::create_dir_all(&bin);
+        let _ = std::fs::rename(old.join("bin"), cpu_dir());
     }
     if let Ok(dir) = std::fs::read_dir(&old) {
         for e in dir.flatten() {
@@ -268,15 +328,62 @@ pub fn move_old_folder() {
     forget_cli();
 }
 
-/// The download link of the first (newest) release that has the plain Windows x64 build.
-fn find_asset(releases: &serde_json::Value) -> Option<&str> {
+/// Before the NVIDIA build, the CPU build sat directly in `Whisper\bin`: move it to `bin\cpu`.
+pub fn move_flat_bin() {
+    let bin = paths::whisper_dir().join("bin");
+    if !bin.exists() || cpu_dir().exists() || cuda_dir().exists() {
+        return;
+    }
+    let tmp = paths::whisper_dir().join("bin-flat");
+    if std::fs::rename(&bin, &tmp).is_ok() {
+        let _ = std::fs::create_dir_all(&bin);
+        let _ = std::fs::rename(&tmp, cpu_dir());
+    }
+    forget_cli();
+}
+
+/// The plain Windows x64 build.
+fn is_cpu_asset(name: &str) -> bool {
+    name == ASSET
+}
+
+/// The NVIDIA build for CUDA 12 on x64 (named `whisper-bin-win-cuda-12.x-x64.zip` now,
+/// `whisper-cublas-12.x-bin-x64.zip` in older releases).
+fn is_cuda_asset(name: &str) -> bool {
+    let n = name.to_lowercase();
+    (n.contains("cuda-12") || n.contains("cublas-12")) && n.ends_with("x64.zip")
+}
+
+/// The download link of the newest release that has a matching asset.
+fn find_asset(releases: &serde_json::Value, wanted: fn(&str) -> bool) -> Option<&str> {
     releases.as_array()?.iter().find_map(|r| {
         r["assets"]
             .as_array()?
             .iter()
-            .find(|x| x["name"] == ASSET)?["browser_download_url"]
+            .find(|x| x["name"].as_str().is_some_and(wanted))?["browser_download_url"]
             .as_str()
     })
+}
+
+/// Downloads a zip and unpacks it into `dest` (replaced as a whole when done).
+fn install(url: &str, dest: &Path, from: f32, to: f32, label: &str) -> Result<(), String> {
+    let dir = paths::whisper_dir();
+    let id = std::process::id();
+    let zip = dir.join(format!("download-{id}.zip"));
+    download(url, &zip, from, to, label)?;
+    let tmp = dir.join(format!("unpack-{id}"));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let f = std::fs::File::open(&zip).map_err(|e| e.to_string())?;
+    let unpacked = zip::ZipArchive::new(f)
+        .and_then(|mut z| z.extract(&tmp))
+        .map_err(|e| format!("Could not unpack Whisper: {e}"));
+    let _ = std::fs::remove_file(&zip);
+    unpacked?;
+    if let Some(p) = dest.parent() {
+        std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+    }
+    let _ = std::fs::remove_dir_all(dest);
+    std::fs::rename(&tmp, dest).map_err(|e| format!("Could not set up Whisper: {e}"))
 }
 
 fn download(url: &str, dest: &Path, from: f32, to: f32, label: &str) -> Result<(), String> {
@@ -323,6 +430,27 @@ pub fn transcribe(
     if !mp.exists() {
         return Err(format!("The Whisper {model} model is not downloaded yet."));
     }
+    // NVIDIA first; if that build fails (driver, missing DLLs), mark it and use the CPU from now on
+    if let Some(gpu) = cuda_cli() {
+        match run_cli(&gpu, wav, &mp, lang, cancel, &on_progress) {
+            Ok(s) => return Ok(s),
+            Err(e) if e == "cancelled" => return Err(e),
+            Err(e) => {
+                let _ = std::fs::write(cuda_dir().join(".failed"), &e);
+            }
+        }
+    }
+    run_cli(&cli, wav, &mp, lang, cancel, &on_progress)
+}
+
+fn run_cli(
+    cli: &Path,
+    wav: &Path,
+    mp: &Path,
+    lang: &str,
+    cancel: &AtomicBool,
+    on_progress: &dyn Fn(f32),
+) -> Result<Vec<Segment>, String> {
     let out_base = wav.with_extension("");
     // whisper-cli opens files with narrow-char paths on Windows: run it from %LOCALAPPDATA% with
     // relative paths, so letters like æøå in the Windows user name do not break it.
@@ -339,9 +467,9 @@ pub fn transcribe(
     let threads = std::thread::available_parallelism()
         .map(|n| n.get().min(8))
         .unwrap_or(4);
-    let mut child = platform::command(&cli)
+    let mut child = platform::command(cli)
         .arg("-m")
-        .arg(rel(&mp))
+        .arg(rel(mp))
         .arg("-f")
         .arg(rel(wav))
         .args([
@@ -549,6 +677,10 @@ mod tests {
                 {"name": "whisper-bin-x64.zip", "browser_download_url": "c"}
             ]}
         ]);
-        assert_eq!(super::find_asset(&rels), Some("c"));
+        assert_eq!(super::find_asset(&rels, super::is_cpu_asset), Some("c"));
+        assert!(super::is_cuda_asset("whisper-bin-win-cuda-12.4.0-x64.zip"));
+        assert!(super::is_cuda_asset("whisper-cublas-12.2.0-bin-x64.zip"));
+        assert!(!super::is_cuda_asset("whisper-bin-win-cuda-13.4-arm64.zip"));
+        assert!(!super::is_cuda_asset("whisper-bin-x64.zip"));
     }
 }
