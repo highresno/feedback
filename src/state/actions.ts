@@ -1,6 +1,6 @@
 // Everything the user can do. Each action updates the state and calls the backend.
 import { api } from "../api";
-import type { Prompt, Settings } from "../api";
+import type { Attachment, Prompt, Settings } from "../api";
 import { L } from "../ui/labels";
 import { setTheme } from "../ui/theme";
 import { daysLeft } from "../lib/format";
@@ -166,6 +166,18 @@ export async function addFiles(files: File[]) {
         pending: { ...s.pending, [id]: [...(s.pending[id] ?? []), a] },
       }));
   }
+}
+
+/** A composer image was marked up: show the new file. */
+export function replacePending(a: Attachment) {
+  const id = getState().projectId;
+  if (!id) return;
+  setState((s) => ({
+    pending: {
+      ...s.pending,
+      [id]: (s.pending[id] ?? []).map((x) => (x.id === a.id ? a : x)),
+    },
+  }));
 }
 
 export async function removePending(attachmentId: string) {

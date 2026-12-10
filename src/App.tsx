@@ -15,6 +15,7 @@ import { WindowControls } from "./features/shared/WindowControls";
 import { Layers } from "./features/shared/Layers";
 import { VoiceOverlay } from "./features/voice/VoiceOverlay";
 import { voiceOpen } from "./features/voice/voice";
+import { MarkupEditor, markupOpen } from "./features/markup/MarkupEditor";
 import { openDialog } from "./state/actions";
 
 function FirstRun() {
@@ -43,6 +44,7 @@ function useKeys() {
   const upd = useUpdates();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (markupOpen()) return; // the markup editor has its own keys
       const s = getState();
       const ae = document.activeElement as HTMLElement | null;
       const typing = ae?.tagName === "TEXTAREA" || ae?.tagName === "INPUT";
@@ -157,6 +159,7 @@ export function App() {
         </main>
       </div>
       <VoiceOverlay />
+      <MarkupEditor />
       <Layers />
     </div>
   );

@@ -89,6 +89,42 @@ fn save_attachment(s: S, request: tauri::ipc::Request) -> Res<Attachment> {
         db::add_attachment(c, &name, bytes, &paths::media_dir())
     })
 }
+/// Mark up. Raw body = 4-byte little-endian length of the strokes JSON, the JSON, then the flattened
+/// image (empty to remove the drawing). Header `x-id` = attachment id.
+#[tauri::command]
+fn save_markup(s: S, request: tauri::ipc::Request) -> Res<Attachment> {
+    let id = request
+        .headers()
+        .get("x-id")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let tauri::ipc::InvokeBody::Raw(body) = request.body() else {
+        return Err("Expected image bytes".into());
+    };
+    let n = body
+        .get(..4)
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+        .ok_or("Empty markup")?;
+    let strokes = body.get(4..4 + n).ok_or("Broken markup")?;
+    let image = &body[4 + n..];
+    let a = with(&s, |c| {
+        db::set_markup(c, &id, &String::from_utf8_lossy(strokes), image)
+    })?;
+    voice::update_capture(&a);
+    Ok(a)
+}
+/// The original image of an attachment (before markup) and its strokes, for the markup editor.
+#[tauri::command]
+fn markup_source(s: S, id: String) -> Res<tauri::ipc::Response> {
+    let a = with(&s, |c| db::attachment(c, &id))?;
+    let img = std::fs::read(a.base_path.as_ref().unwrap_or(&a.path)).map_err(db::err)?;
+    let strokes = a.strokes.unwrap_or_default().into_bytes();
+    let mut out = (strokes.len() as u32).to_le_bytes().to_vec();
+    out.extend(strokes);
+    out.extend(img);
+    Ok(tauri::ipc::Response::new(out))
+}
 #[tauri::command]
 fn discard_attachment(s: S, id: String) -> Res<()> {
     with(&s, |c| db::discard_attachment(c, &id))
@@ -187,6 +223,39 @@ fn drag_icon_path() -> Res<String> {
 #[tauri::command]
 fn set_prompt_pinned(s: S, id: String, pinned: bool) -> Res<Prompt> {
     with(&s, |c| prompts::set_pinned(c, &id, pinned))
+}
+/// "Transcribe again": runs Whisper (or the API) on the kept recording, then rewrites the prompt.
+#[tauri::command]
+fn prompt_transcribe_again(app: tauri::AppHandle, s: S, id: String) -> Res<()> {
+    let wav = prompts::audio_path(&id);
+    if !wav.exists() {
+        return Err("The recording is no longer kept (recordings are kept 30 days).".into());
+    }
+    let st = with(&s, |c| settings::load(c))?;
+    let pid = id.clone();
+    voice::transcribe_again(
+        &id,
+        wav,
+        voice::Options {
+            origin: String::new(),
+            engine: st.engine,
+            model: st.model,
+            language: st.language,
+            api_fallback: st.api_fallback,
+        },
+        move |segs, source| {
+            let st = app.state::<AppState>();
+            let c = st
+                .db
+                .lock()
+                .map_err(|_| "The database is busy.".to_string())?;
+            prompts::replace_transcript(&c, &pid, source, segs).map(|_| ())
+        },
+    )
+}
+#[tauri::command]
+fn transcribe_again_status() -> voice::Again {
+    voice::AGAIN.lock().unwrap().clone()
 }
 #[tauri::command]
 fn delete_prompt(s: S, id: String) -> Res<()> {
@@ -469,6 +538,10 @@ pub fn run() {
             delete_notes,
             save_attachment,
             discard_attachment,
+            save_markup,
+            markup_source,
+            prompt_transcribe_again,
+            transcribe_again_status,
             save_attachment_copy,
             prompt_plan,
             build_prompt,

@@ -17,9 +17,11 @@ import {
   openBuild,
   openDialog,
   removePending,
+  replacePending,
   sendNote,
   setDraft,
 } from "../../state/actions";
+import { openMarkup } from "../markup/MarkupEditor";
 import { Avatar } from "../shared/Avatar";
 import { Feed } from "./Feed";
 import { startVoice, voiceOpen } from "../voice/voice";
@@ -59,7 +61,19 @@ function Composer({
           {pending.map((a) =>
             a.kind === "image" ? (
               <div className="att" key={a.id}>
-                <img src={fileUrl(a.path)} alt={L.chat.attachedImage} />
+                <img
+                  src={fileUrl(a.path)}
+                  alt={L.chat.attachedImage}
+                  title={L.markup.open}
+                  style={{ cursor: "pointer" }}
+                  onClick={() =>
+                    openMarkup({
+                      id: a.id,
+                      fileName: a.fileName,
+                      onSaved: replacePending,
+                    })
+                  }
+                />
                 <button
                   className="x"
                   type="button"

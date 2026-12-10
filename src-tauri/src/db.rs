@@ -32,8 +32,37 @@ pub struct Attachment {
     /// "image" or "file"
     pub kind: String,
     pub file_name: String,
+    /// The file shown and used in prompts: the marked-up copy when there is one
     pub path: String,
     pub bytes: i64,
+    /// The original image when it has been marked up
+    pub base_path: Option<String>,
+    /// Markup strokes as JSON (from the UI), so the drawing can be edited again
+    pub strokes: Option<String>,
+}
+
+impl Attachment {
+    /// Deletes the attachment's files from disk (the marked-up copy and the original).
+    pub fn remove_files(&self) {
+        let _ = std::fs::remove_file(&self.path);
+        if let Some(b) = &self.base_path {
+            let _ = std::fs::remove_file(b);
+        }
+    }
+}
+
+const ATT_COLS: &str = "id,kind,file_name,path,bytes,base_path,strokes";
+
+fn att_row(r: &rusqlite::Row) -> rusqlite::Result<Attachment> {
+    Ok(Attachment {
+        id: r.get(0)?,
+        kind: r.get(1)?,
+        file_name: r.get(2)?,
+        path: r.get(3)?,
+        bytes: r.get(4)?,
+        base_path: r.get(5)?,
+        strokes: r.get(6)?,
+    })
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -81,6 +110,9 @@ pub struct Prompt {
     /// Size of the saved file on disk (0 if it is gone)
     #[serde(default)]
     pub bytes: u64,
+    /// A voice prompt whose recording is still kept, so it can be transcribed again
+    #[serde(default)]
+    pub has_audio: bool,
 }
 
 pub fn open(path: &Path) -> Res<Connection> {
@@ -108,6 +140,15 @@ fn migrate(c: &Connection) -> Res<()> {
                path TEXT NOT NULL, bytes INTEGER NOT NULL, sort INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
              CREATE TABLE setting(key TEXT PRIMARY KEY, value TEXT NOT NULL);
              PRAGMA user_version=1;",
+        )
+        .map_err(err)?;
+    }
+    if v < 2 {
+        c.execute_batch(
+            "ALTER TABLE attachment ADD COLUMN base_path TEXT;
+             ALTER TABLE attachment ADD COLUMN strokes TEXT;
+             ALTER TABLE attachment ADD COLUMN ms INTEGER;
+             PRAGMA user_version=2;",
         )
         .map_err(err)?;
     }
@@ -219,21 +260,11 @@ pub fn update_project(c: &Connection, id: &str, p: ProjectPatch) -> Res<Project>
 
 fn attachments_for(c: &Connection, item_id: &str) -> Res<Vec<Attachment>> {
     let mut s = c
-        .prepare(
-            "SELECT id,kind,file_name,path,bytes FROM attachment WHERE item_id=?1 ORDER BY sort",
-        )
+        .prepare(&format!(
+            "SELECT {ATT_COLS} FROM attachment WHERE item_id=?1 ORDER BY sort"
+        ))
         .map_err(err)?;
-    let rows = s
-        .query_map([item_id], |r| {
-            Ok(Attachment {
-                id: r.get(0)?,
-                kind: r.get(1)?,
-                file_name: r.get(2)?,
-                path: r.get(3)?,
-                bytes: r.get(4)?,
-            })
-        })
-        .map_err(err)?;
+    let rows = s.query_map([item_id], att_row).map_err(err)?;
     rows.collect::<Result<_, _>>().map_err(err)
 }
 
@@ -378,7 +409,7 @@ pub fn delete_notes(c: &Connection, ids: &[String]) -> Res<usize> {
             continue;
         }
         for a in &it.attachments {
-            let _ = std::fs::remove_file(&a.path);
+            a.remove_files();
         }
         c.execute("DELETE FROM item WHERE id=?1", [id])
             .map_err(err)?;
@@ -423,6 +454,8 @@ pub fn add_attachment(
         file_name: clean,
         path: path.to_string_lossy().into(),
         bytes: bytes.len() as i64,
+        base_path: None,
+        strokes: None,
     };
     c.execute(
         "INSERT INTO attachment(id,item_id,kind,file_name,path,bytes,created_at) VALUES(?1,NULL,?2,?3,?4,?5,?6)",
@@ -434,16 +467,16 @@ pub fn add_attachment(
 
 /// Removes an attachment that was added to the composer but not sent.
 pub fn discard_attachment(c: &Connection, id: &str) -> Res<()> {
-    let path: Option<String> = c
+    let a = c
         .query_row(
-            "SELECT path FROM attachment WHERE id=?1 AND item_id IS NULL",
+            &format!("SELECT {ATT_COLS} FROM attachment WHERE id=?1 AND item_id IS NULL"),
             [id],
-            |r| r.get(0),
+            att_row,
         )
         .optional()
         .map_err(err)?;
-    if let Some(p) = path {
-        let _ = std::fs::remove_file(p);
+    if let Some(a) = a {
+        a.remove_files();
         c.execute("DELETE FROM attachment WHERE id=?1", [id])
             .map_err(err)?;
     }
@@ -469,19 +502,57 @@ pub fn clean_orphans(c: &Connection) -> Res<()> {
 
 pub fn attachment(c: &Connection, id: &str) -> Res<Attachment> {
     c.query_row(
-        "SELECT id,kind,file_name,path,bytes FROM attachment WHERE id=?1",
+        &format!("SELECT {ATT_COLS} FROM attachment WHERE id=?1"),
         [id],
-        |r| {
-            Ok(Attachment {
-                id: r.get(0)?,
-                kind: r.get(1)?,
-                file_name: r.get(2)?,
-                path: r.get(3)?,
-                bytes: r.get(4)?,
-            })
-        },
+        att_row,
     )
     .map_err(err)
+}
+
+/// Saves a marked-up image. The original is kept in `base_path` so the drawing can be changed or
+/// removed later. No strokes (or no image) puts the original back.
+pub fn set_markup(c: &Connection, id: &str, strokes: &str, image: &[u8]) -> Res<Attachment> {
+    let a = attachment(c, id)?;
+    let used: bool = c
+        .query_row(
+            "SELECT i.used_by IS NOT NULL FROM attachment a JOIN item i ON a.item_id=i.id WHERE a.id=?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(err)?
+        .unwrap_or(false);
+    if used {
+        return Err("This note is in a prompt, so its images can't be changed.".into());
+    }
+    let base = a.base_path.clone().unwrap_or_else(|| a.path.clone());
+    // The previous marked-up copy is replaced
+    if a.base_path.is_some() {
+        let _ = std::fs::remove_file(&a.path);
+    }
+    let clear = image.is_empty() || strokes.trim().is_empty() || strokes.trim() == "[]";
+    let (path, bytes, base_path, strokes) = if clear {
+        let bytes = std::fs::metadata(&base)
+            .map(|m| m.len() as i64)
+            .unwrap_or(a.bytes);
+        (base, bytes, None, None)
+    } else {
+        let dir = Path::new(&base).parent().unwrap_or(Path::new("."));
+        let path = dir.join(format!("{}_marked-{}_{}", a.id, new_id(), a.file_name));
+        std::fs::write(&path, image).map_err(err)?;
+        (
+            path.to_string_lossy().into_owned(),
+            image.len() as i64,
+            Some(base),
+            Some(strokes.to_string()),
+        )
+    };
+    c.execute(
+        "UPDATE attachment SET path=?1, bytes=?2, base_path=?3, strokes=?4 WHERE id=?5",
+        params![path, bytes, base_path, strokes, id],
+    )
+    .map_err(err)?;
+    attachment(c, id)
 }
 
 // ---------- settings ----------

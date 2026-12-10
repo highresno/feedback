@@ -29,6 +29,29 @@ export const tauriBackend: Backend = {
       headers: { "x-name": encodeURIComponent(file.name || "pasted.png") },
     }),
   discardAttachment: (id) => invoke("discard_attachment", { id }),
+  saveMarkup: async (id, strokes, image) => {
+    const json = new TextEncoder().encode(strokes);
+    const img = image
+      ? new Uint8Array(await image.arrayBuffer())
+      : new Uint8Array();
+    const body = new Uint8Array(4 + json.length + img.length);
+    new DataView(body.buffer).setUint32(0, json.length, true);
+    body.set(json, 4);
+    body.set(img, 4 + json.length);
+    return invoke("save_markup", body, { headers: { "x-id": id } });
+  },
+  markupSource: async (id) => {
+    const buf = new Uint8Array(
+      await invoke<ArrayBuffer>("markup_source", { id }),
+    );
+    const n = new DataView(buf.buffer, buf.byteOffset).getUint32(0, true);
+    return {
+      strokes: new TextDecoder().decode(buf.subarray(4, 4 + n)),
+      image: new Blob([buf.subarray(4 + n)]),
+    };
+  },
+  transcribeAgain: (id) => invoke("prompt_transcribe_again", { id }),
+  transcribeAgainStatus: () => invoke("transcribe_again_status"),
   saveAttachmentCopy: (id) => invoke("save_attachment_copy", { id }),
   promptPlan: (projectId) => invoke("prompt_plan", { projectId }),
   buildPrompt: (projectId) => invoke("build_prompt", { projectId }),

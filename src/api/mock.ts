@@ -11,6 +11,7 @@ import type {
   Settings,
   UpdateStatus,
   Segment,
+  TranscribeAgain,
   VoiceStatus,
 } from "./types";
 import { DAY, HOUR, MIN, hm, pad, ymd } from "../lib/format";
@@ -69,6 +70,8 @@ const shot = (n: number, label: string): Attachment => {
     fileName: "screenshot.png",
     path: src,
     bytes: Math.round(src.length * 0.75),
+    basePath: null,
+    strokes: null,
   };
 };
 
@@ -174,6 +177,12 @@ let items: Item[] = [
 ];
 let prompts: Prompt[] = [];
 const pending = new Map<string, Attachment>();
+let again: TranscribeAgain = {
+  promptId: "",
+  running: false,
+  progress: { pct: 0, detail: "" },
+  error: null,
+};
 
 let settings: Settings = {
   promptFolder: "C:\\Users\\Magnus\\Documents\\Feedback\\Prompts",
@@ -280,6 +289,7 @@ function build(projectId: string, t = Date.now()): Prompt {
     bytes:
       pl.markdown.length +
       media.reduce((a, m) => a + Math.round(m.src.length * 0.75), 0),
+    hasAudio: false,
   };
   for (const it of items) if (pl.noteIds.includes(it.id)) it.usedBy = r.id;
   prompts.unshift(r);
@@ -454,6 +464,7 @@ function saveVoice(): Prompt {
     noteCount: 0,
     durationMs: v.elapsedMs,
     bytes: md.length,
+    hasAudio: true,
   };
   prompts.unshift(r);
   items.push({
@@ -546,6 +557,8 @@ export const mockBackend: Backend = {
           fileName: file.name || "pasted.png",
           path: String(r.result),
           bytes: file.size,
+          basePath: null,
+          strokes: null,
         };
         pending.set(a.id, a);
         res(a);
@@ -556,6 +569,56 @@ export const mockBackend: Backend = {
     pending.delete(id);
     return wait(undefined);
   },
+  saveMarkup: async (id, strokes, image) => {
+    const a =
+      pending.get(id) ??
+      items.flatMap((i) => i.attachments).find((x) => x.id === id);
+    if (!a) throw new Error("Attachment not found");
+    if (!image) {
+      a.path = a.basePath ?? a.path;
+      a.basePath = null;
+      a.strokes = null;
+    } else {
+      a.basePath ??= a.path;
+      a.path = await new Promise<string>((res) => {
+        const r = new FileReader();
+        r.onload = () => res(String(r.result));
+        r.readAsDataURL(image);
+      });
+      a.strokes = strokes;
+    }
+    v.captures = v.captures.map((c) =>
+      c.attachmentId === id ? { ...c, path: a.path, marked: !!a.basePath } : c,
+    );
+    return wait({ ...a }, 50);
+  },
+  markupSource: async (id) => {
+    const a =
+      pending.get(id) ??
+      items.flatMap((i) => i.attachments).find((x) => x.id === id);
+    if (!a) throw new Error("Attachment not found");
+    const image = await (await fetch(a.basePath ?? a.path)).blob();
+    return { image, strokes: a.strokes ?? "" };
+  },
+  transcribeAgain: (id) => {
+    again = {
+      promptId: id,
+      running: true,
+      progress: { pct: 0, detail: "Transcribing" },
+      error: null,
+    };
+    const t0 = Date.now();
+    const tick = setInterval(() => {
+      const pct = Math.min(1, (Date.now() - t0) / 2500);
+      again = { ...again, progress: { pct, detail: "Transcribing" } };
+      if (pct >= 1) {
+        clearInterval(tick);
+        again = { ...again, running: false };
+      }
+    }, 100);
+    return wait(undefined);
+  },
+  transcribeAgainStatus: () => wait({ ...again }, 5),
   saveAttachmentCopy: () =>
     wait("C:\\Users\\Magnus\\Downloads\\screenshot.png"),
   promptPlan: (projectId) => wait(plan(projectId)),
@@ -612,6 +675,7 @@ export const mockBackend: Backend = {
         kind: a.kind,
         fileName: a.fileName,
         path: a.path,
+        marked: false,
       };
       v.captures = [...v.captures, c];
       return wait(c, 5);

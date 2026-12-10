@@ -7,6 +7,7 @@ import { L } from "../../ui/labels";
 import { hm, mmss } from "../../lib/format";
 import { useStore } from "../../state/store";
 import * as V from "./voice";
+import { openMarkup } from "../markup/MarkupEditor";
 
 /** Captures go after the sentence being spoken when they were added; before the first sentence they go on top. */
 function place(segments: Segment[], ms: number) {
@@ -17,20 +18,57 @@ function place(segments: Segment[], ms: number) {
   return i;
 }
 
-function CaptureThumb({ c, removable }: { c: Capture; removable: boolean }) {
+function CaptureThumb({
+  c,
+  removable,
+  markable = false,
+}: {
+  c: Capture;
+  removable: boolean;
+  /** Review: click a screenshot to draw on it */
+  markable?: boolean;
+}) {
+  const canMark = markable && c.kind === "image";
+  const inner = (
+    <>
+      {c.kind === "image" ? (
+        <img src={fileUrl(c.path)} alt={L.voice.shotAt(mmss(c.ms))} />
+      ) : (
+        <span className="fchip">
+          <Icon name="file" size={14} />
+          {c.fileName}
+        </span>
+      )}
+      <span className="mk">
+        {mmss(c.ms)}
+        {c.marked ? " · " + L.markup.marked.toLowerCase() : ""}
+      </span>
+    </>
+  );
   return (
     <span className="capw" style={{ width: 160 }}>
-      <span className="thumb" style={{ width: "100%" }}>
-        {c.kind === "image" ? (
-          <img src={fileUrl(c.path)} alt={L.voice.shotAt(mmss(c.ms))} />
-        ) : (
-          <span className="fchip">
-            <Icon name="file" size={14} />
-            {c.fileName}
-          </span>
-        )}
-        <span className="mk">{mmss(c.ms)}</span>
-      </span>
+      {canMark ? (
+        <button
+          className="thumb"
+          type="button"
+          style={{ width: "100%" }}
+          aria-label={L.markup.open}
+          title={L.markup.open}
+          onClick={() =>
+            openMarkup({
+              id: c.attachmentId,
+              fileName: c.fileName,
+              onSaved: () => void V.refreshStatus(),
+            })
+          }
+        >
+          {inner}
+        </button>
+      ) : (
+        <span className="thumb" style={{ width: "100%" }}>
+          {inner}
+        </span>
+      )}
       {removable && (
         <button
           className="x"
@@ -60,7 +98,7 @@ function Transcript({
     return list.length ? (
       <div className="cap-inline">
         {list.map((c) => (
-          <CaptureThumb key={c.attachmentId} c={c} removable />
+          <CaptureThumb key={c.attachmentId} c={c} removable markable={!live} />
         ))}
       </div>
     ) : null;

@@ -11,10 +11,12 @@ import {
   copyImage,
   copyText,
   openDialog,
+  refresh,
   saveEdit,
   saveImage,
   selectNote,
 } from "../../state/actions";
+import { openMarkup } from "../markup/MarkupEditor";
 
 export function NoteText({ text }: { text: string }) {
   const blocks = textBlocks(text);
@@ -183,16 +185,25 @@ export function NoteBubble({ it }: { it: Item }) {
                   key={a.id}
                   className="thumb"
                   type="button"
-                  aria-label={L.chat.viewImage}
+                  aria-label={used ? L.chat.viewImage : L.markup.open}
+                  title={used ? undefined : L.markup.open}
                   onClick={() =>
-                    openDialog({
-                      kind: "viewer",
-                      src: fileUrl(a.path),
-                      locked: used,
-                    })
+                    // Active notes: draw on the image; used notes are locked, so just view it
+                    used
+                      ? openDialog({
+                          kind: "viewer",
+                          src: fileUrl(a.path),
+                          locked: used,
+                        })
+                      : openMarkup({
+                          id: a.id,
+                          fileName: a.fileName,
+                          onSaved: () => void refresh(),
+                        })
                   }
                 >
                   <img src={fileUrl(a.path)} alt="" />
+                  {a.basePath && <span className="mk">{L.markup.marked}</span>}
                 </button>
               ))}
             </div>

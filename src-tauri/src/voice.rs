@@ -20,6 +20,9 @@ pub struct Capture {
     pub kind: String,
     pub file_name: String,
     pub path: String,
+    /// Drawn on in Review
+    #[serde(default)]
+    pub marked: bool,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -292,10 +295,21 @@ pub fn add_capture(a: Attachment) -> Result<Capture, String> {
             kind: a.kind,
             file_name: a.file_name,
             path: a.path,
+            marked: a.base_path.is_some(),
         };
         s.captures.push(c.clone());
         Ok(c)
     })
+}
+
+/// A capture was marked up: the prompt uses the new file.
+pub fn update_capture(a: &Attachment) {
+    if let Some(s) = SESSION.lock().unwrap().as_mut() {
+        for c in s.captures.iter_mut().filter(|c| c.attachment_id == a.id) {
+            c.path = a.path.clone();
+            c.marked = a.base_path.is_some();
+        }
+    }
 }
 
 /// Removes a capture. Returns its attachment id so the caller can delete the file.
@@ -349,59 +363,16 @@ pub fn stop() -> Result<(), String> {
             let _ = std::fs::remove_file(&wav); // discarded meanwhile
             return;
         }
-        let local = || -> Result<Vec<Segment>, String> {
-            // A download of another model may be running: wait for it, then fetch ours.
-            for _ in 0..3 {
-                whisper::ensure_in_background(&model);
-                while whisper::DOWNLOAD.lock().unwrap().running {
-                    if cancel.load(Ordering::SeqCst) {
-                        return Err("cancelled".into());
-                    }
-                    let d = whisper::DOWNLOAD.lock().unwrap().clone();
-                    set(d.pct * 0.3, d.detail);
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                }
-                let d = whisper::DOWNLOAD.lock().unwrap().clone();
-                if whisper::ready(&model) {
-                    break;
-                }
-                if d.model == model {
-                    return Err(d
-                        .error
-                        .unwrap_or_else(|| "Whisper could not be set up.".into()));
-                }
-            }
-            if !whisper::ready(&model) {
-                return Err("Whisper could not be set up.".into());
-            }
-            set(0.3, format!("Loading the {model} model"));
-            whisper::transcribe(&wav, &model, &lang, &cancel, |p| {
-                set(0.3 + p * 0.7, "Transcribing".into())
-            })
+        let t = Transcriber {
+            engine: &engine,
+            model: &model,
+            lang: &lang,
+            api_fallback,
+            cancel: &cancel,
         };
-        let api = || {
-            set(0.3, "Sending to the OpenAI API".into());
-            whisper::transcribe_api(&wav, &lang)
-        };
-        let (result, source, notice) = if engine == "api" {
-            match api() {
-                Ok(s) => (s, "api", None),
-                Err(e) => (vec![], "live", Some(e)),
-            }
-        } else {
-            match local() {
-                Ok(s) => (s, "whisper", None),
-                Err(e) if e == "cancelled" => return,
-                Err(e) if api_fallback && platform::api_key().is_some() => match api() {
-                    Ok(s) => (
-                        s,
-                        "api",
-                        Some(format!("Whisper failed, so the OpenAI API was used. {e}")),
-                    ),
-                    Err(e2) => (vec![], "live", Some(format!("{e}\n{e2}"))),
-                },
-                Err(e) => (vec![], "live", Some(e)),
-            }
+        let (result, source, notice) = match t.run(&wav, &set) {
+            Ok(r) => r,
+            Err(_) => return, // cancelled
         };
         let mut sh = shared.lock().unwrap();
         if sh.phase != "transcribing" {
@@ -417,6 +388,82 @@ pub fn stop() -> Result<(), String> {
         sh.phase = "review".into();
     });
     Ok(())
+}
+
+/// The final transcript of a recording: local Whisper (downloaded if needed) or the OpenAI API,
+/// with the API as fallback when allowed. Also used to transcribe a saved session again.
+pub struct Transcriber<'a> {
+    pub engine: &'a str,
+    pub model: &'a str,
+    pub lang: &'a str,
+    pub api_fallback: bool,
+    pub cancel: &'a AtomicBool,
+}
+
+impl Transcriber<'_> {
+    /// Ok((segments, source, notice)); source "live" means it failed and `notice` says why.
+    /// Err only when cancelled.
+    pub fn run(
+        &self,
+        wav: &std::path::Path,
+        set: &dyn Fn(f32, String),
+    ) -> Result<(Vec<Segment>, &'static str, Option<String>), ()> {
+        let (model, lang, cancel) = (self.model, self.lang, self.cancel);
+        let local = || -> Result<Vec<Segment>, String> {
+            // A download of another model may be running: wait for it, then fetch ours.
+            for _ in 0..3 {
+                whisper::ensure_in_background(model);
+                while whisper::DOWNLOAD.lock().unwrap().running {
+                    if cancel.load(Ordering::SeqCst) {
+                        return Err("cancelled".into());
+                    }
+                    let d = whisper::DOWNLOAD.lock().unwrap().clone();
+                    set(d.pct * 0.3, d.detail);
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                let d = whisper::DOWNLOAD.lock().unwrap().clone();
+                if whisper::ready(model) {
+                    break;
+                }
+                if d.model == model {
+                    return Err(d
+                        .error
+                        .unwrap_or_else(|| "Whisper could not be set up.".into()));
+                }
+            }
+            if !whisper::ready(model) {
+                return Err("Whisper could not be set up.".into());
+            }
+            set(0.3, format!("Loading the {model} model"));
+            whisper::transcribe(wav, model, lang, cancel, |p| {
+                set(0.3 + p * 0.7, "Transcribing".into())
+            })
+        };
+        let api = || {
+            set(0.3, "Sending to the OpenAI API".into());
+            whisper::transcribe_api(wav, lang)
+        };
+        Ok(if self.engine == "api" {
+            match api() {
+                Ok(s) => (s, "api", None),
+                Err(e) => (vec![], "live", Some(e)),
+            }
+        } else {
+            match local() {
+                Ok(s) => (s, "whisper", None),
+                Err(e) if e == "cancelled" => return Err(()),
+                Err(e) if self.api_fallback && platform::api_key().is_some() => match api() {
+                    Ok(s) => (
+                        s,
+                        "api",
+                        Some(format!("Whisper failed, so the OpenAI API was used. {e}")),
+                    ),
+                    Err(e2) => (vec![], "live", Some(format!("{e}\n{e2}"))),
+                },
+                Err(e) => (vec![], "live", Some(e)),
+            }
+        })
+    }
 }
 
 /// Skips the wait and reviews the live transcript.
@@ -499,4 +546,67 @@ pub fn clean_leftovers() {
             let _ = std::fs::remove_file(e.path());
         }
     }
+}
+
+/// "Transcribe again" in Prompts: one at a time, polled by the UI.
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Again {
+    pub prompt_id: String,
+    pub running: bool,
+    pub progress: Progress,
+    pub error: Option<String>,
+}
+
+pub static AGAIN: Mutex<Again> = Mutex::new(Again {
+    prompt_id: String::new(),
+    running: false,
+    progress: Progress {
+        pct: 0.0,
+        detail: String::new(),
+    },
+    error: None,
+});
+
+/// Runs the transcriber on a kept recording; `save` gets the segments and the source label.
+pub fn transcribe_again(
+    prompt_id: &str,
+    wav: PathBuf,
+    o: Options,
+    save: impl FnOnce(&[Segment], &str) -> Result<(), String> + Send + 'static,
+) -> Result<(), String> {
+    {
+        let mut a = AGAIN.lock().unwrap();
+        if a.running {
+            return Err("Another session is being transcribed. Try again when it is done.".into());
+        }
+        *a = Again {
+            prompt_id: prompt_id.into(),
+            running: true,
+            ..Default::default()
+        };
+    }
+    std::thread::spawn(move || {
+        let set = |pct: f32, detail: String| {
+            AGAIN.lock().unwrap().progress = Progress { pct, detail };
+        };
+        let cancel = AtomicBool::new(false);
+        let t = Transcriber {
+            engine: &o.engine,
+            model: &o.model,
+            lang: &o.language,
+            api_fallback: o.api_fallback,
+            cancel: &cancel,
+        };
+        let r = match t.run(&wav, &set) {
+            Ok((segs, "whisper", _)) => save(&segs, &format!("Whisper ({})", o.model)),
+            Ok((segs, "api", _)) => save(&segs, "OpenAI API"),
+            Ok((_, _, notice)) => Err(notice.unwrap_or_else(|| "Transcribing failed.".into())),
+            Err(()) => Err("Cancelled.".into()),
+        };
+        let mut a = AGAIN.lock().unwrap();
+        a.running = false;
+        a.error = r.err();
+    });
+    Ok(())
 }

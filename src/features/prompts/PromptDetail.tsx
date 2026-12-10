@@ -14,6 +14,7 @@ import {
   togglePin,
 } from "../../state/actions";
 import { FileCard } from "./FileCard";
+import { TranscribeAgain } from "./TranscribeAgain";
 
 export function kindLabel(r: Prompt) {
   if (r.kind === "voice")
@@ -87,6 +88,7 @@ export function PromptDetail({ r }: { r: Prompt }) {
             {L.prompts.copyPrompt}
           </button>
         )}
+        <TranscribeAgain r={r} />
         <button
           className="btn sec"
           type="button"

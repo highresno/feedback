@@ -75,6 +75,9 @@ export async function startVoice() {
   timer = window.setInterval(poll, 150);
 }
 
+/** Fetches the session again now (after a markup, for example). */
+export const refreshStatus = () => poll();
+
 export const pause = (p: boolean) =>
   void attempt(() => api.voice.pause(p)).then(poll);
 export const stop = () => void attempt(() => api.voice.stop()).then(poll);

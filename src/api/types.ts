@@ -20,8 +20,13 @@ export interface Attachment {
   id: string;
   kind: "image" | "file";
   fileName: string;
+  /** The marked-up copy when the image was drawn on */
   path: string;
   bytes: number;
+  /** The original image when it was marked up */
+  basePath: string | null;
+  /** Markup strokes (JSON), to edit the drawing again */
+  strokes: string | null;
 }
 
 export interface Item {
@@ -57,6 +62,8 @@ export interface Prompt {
   durationMs: number | null;
   /** Size of the saved file */
   bytes: number;
+  /** Voice prompt whose recording is still kept (Transcribe again) */
+  hasAudio: boolean;
 }
 
 export interface Plan {
@@ -129,6 +136,7 @@ export interface Capture {
   kind: "image" | "file";
   fileName: string;
   path: string;
+  marked: boolean;
 }
 
 export interface DownloadState {
@@ -186,6 +194,16 @@ export interface Backend {
   deleteNotes(ids: string[]): Promise<number>;
   saveAttachment(file: File): Promise<Attachment>;
   discardAttachment(id: string): Promise<void>;
+  /** Saves a drawing on an image. No strokes (image null) puts the original back. */
+  saveMarkup(
+    id: string,
+    strokes: string,
+    image: Blob | null,
+  ): Promise<Attachment>;
+  /** The original image and its strokes, for the markup editor */
+  markupSource(id: string): Promise<{ image: Blob; strokes: string }>;
+  transcribeAgain(promptId: string): Promise<void>;
+  transcribeAgainStatus(): Promise<TranscribeAgain>;
   saveAttachmentCopy(id: string): Promise<string>;
   promptPlan(projectId: string): Promise<Plan>;
   buildPrompt(projectId: string): Promise<Prompt>;
@@ -245,4 +263,11 @@ export interface Backend {
     onFailed(f: (n: Notice) => void): void;
     onCancelled(f: () => void): void;
   };
+}
+
+export interface TranscribeAgain {
+  promptId: string;
+  running: boolean;
+  progress: { pct: number; detail: string };
+  error: string | null;
 }

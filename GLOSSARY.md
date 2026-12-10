@@ -36,7 +36,9 @@ When Magnus uses a UI word, look it up here to find the code name before touchin
 | Live transcript | `live` | `voice.rs` (8 s Whisper chunks) | |
 | Whisper transcript | `segments`, `source` | `voice.rs` (source: whisper, api, live) | |
 | (no label) | `Segment` | `whisper.rs` | One sentence with its start timecode. |
-| Mark up | `markup` | (step 4) | Red/green pen, arrow, box, circle, text, eraser. Not: annotation. |
+| Mark up | `markup` | `src/features/markup/MarkupEditor.tsx`, `db::set_markup` | Red/green pen, arrow, box, circle, text, eraser. Original in `attachment.base_path`, drawing in `attachment.strokes`. Not: annotation. |
+| Marked up | `basePath` set / `capture.marked` | `db.rs`, `voice.rs` | Label on drawn images. |
+| Transcribe again | `transcribeAgain` | `voice.rs`, `prompts::replace_transcript` | Voice prompts with a kept recording (`hasAudio`, 30 days). |
 | Record from any app | `recordShortcut` | `settings.rs`, `background.rs` | Global shortcut, default Ctrl+Alt+R. Records into `lastProject` (the chat opened last). |
 | (recording pill) | `recordPill` | `src/features/voice/RecordPill.tsx`, window `pill` | Small movable always-on-top window while recording from another app. Session `origin = pill`. |
 | (tray) | `tray` | `src-tauri/src/background.rs` | Tray icon and menu. Its texts live in `background.rs` (drawn by Windows, not the web UI). |

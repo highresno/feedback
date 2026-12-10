@@ -28,6 +28,8 @@ Check here before building UI. Reuse these; add a row when you add a shared piec
 | `SearchBox` | `src/features/chat/SearchBox.tsx` | Ctrl+Space, open project only. |
 | `PromptsView` | `src/features/prompts/PromptsView.tsx` | List with the one-line project filter. |
 | `PromptDetail`, `FileCard` | `src/features/prompts/` | Detail pane; the draggable prompt file. |
+| `TranscribeAgain` | `src/features/prompts/TranscribeAgain.tsx` | Button with progress for voice prompts that still have their recording. |
+| `MarkupEditor`, `openMarkup()` | `src/features/markup/MarkupEditor.tsx` | Draw on an image attachment. Rendered once in `App`; open it with the attachment id and an `onSaved` callback. |
 | `BuildDialog` | `src/features/build/BuildDialog.tsx` | Preview from `promptPlan`, then build. |
 | `NewProjectDialog`, `RenameDialog`, `IconDialog` | `src/features/projects/ProjectDialogs.tsx` | `IconPicker` lives here too. |
 | `SettingsDialog` | `src/features/settings/SettingsDialog.tsx` | Prompt folder, theme, recording shortcut (`ShortcutField`), start with Windows, transcription. |

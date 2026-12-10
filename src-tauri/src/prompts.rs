@@ -290,6 +290,7 @@ pub fn save_voice(
         note_count: 0,
         duration_ms: Some(duration_ms),
         bytes: file_size(&path.to_string_lossy()),
+        has_audio: false,
     };
     let item_id = db::new_id();
     let tx = c.transaction().map_err(err)?;
@@ -307,21 +308,101 @@ pub fn save_voice(
         params![item_id, project_id, started_at, pr.id, duration_ms, captures.len() as i64],
     )
     .map_err(err)?;
-    for (i, (att_id, _)) in captures.iter().enumerate() {
+    for (i, (att_id, cap)) in captures.iter().enumerate() {
         tx.execute(
-            "UPDATE attachment SET item_id=?1, sort=?2 WHERE id=?3",
-            params![item_id, i as i64, att_id],
+            "UPDATE attachment SET item_id=?1, sort=?2, ms=?3 WHERE id=?4",
+            params![item_id, i as i64, cap.ms, att_id],
         )
         .map_err(err)?;
     }
     tx.commit().map_err(err)?;
+    let mut pr = pr;
     if wav.exists() {
         let dest = audio_path(&pr.id);
         if std::fs::rename(wav, &dest).is_err() && std::fs::copy(wav, &dest).is_ok() {
             let _ = std::fs::remove_file(wav);
         }
+        pr.has_audio = dest.exists();
     }
     Ok(pr)
+}
+
+/// The captures of a saved voice prompt, in the order they were added.
+pub fn voice_captures(c: &Connection, prompt_id: &str) -> Res<Vec<VoiceCapture>> {
+    let mut s = c
+        .prepare(
+            "SELECT a.ms, a.kind, a.file_name, a.path FROM attachment a JOIN item i ON a.item_id=i.id
+             WHERE i.used_by=?1 AND i.kind='voice' ORDER BY a.sort",
+        )
+        .map_err(err)?;
+    let v = s
+        .query_map([prompt_id], |r| {
+            Ok(VoiceCapture {
+                ms: r.get::<_, Option<i64>>(0)?.unwrap_or(0),
+                kind: r.get(1)?,
+                file_name: r.get(2)?,
+                path: r.get(3)?,
+            })
+        })
+        .map_err(err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(err)?;
+    Ok(v)
+}
+
+/// "Transcribe again": rewrites a voice prompt (file, markdown, media) with a new transcript.
+pub fn replace_transcript(
+    c: &Connection,
+    id: &str,
+    source: &str,
+    segments: &[Segment],
+) -> Res<Prompt> {
+    let pr = get(c, id)?;
+    if pr.kind != "voice" {
+        return Err("Only voice sessions can be transcribed again.".into());
+    }
+    let caps = voice_captures(c, id)?;
+    let (md, media) = voice_markdown(
+        &pr.name,
+        &pr.project_name,
+        pr.created_at,
+        pr.duration_ms.unwrap_or(0),
+        source,
+        segments,
+        &caps,
+    );
+    // Same file as before, so links and drags keep working
+    let path = Path::new(&pr.path);
+    if media.is_empty() {
+        std::fs::write(path, &md).map_err(err)?;
+    } else {
+        write_zip(path, &md, &media)?;
+    }
+    c.execute(
+        "UPDATE prompt SET markdown=?1, media_json=?2 WHERE id=?3",
+        params![md, serde_json::to_string(&media).map_err(err)?, id],
+    )
+    .map_err(err)?;
+    get(c, id)
+}
+
+/// Recordings are kept 30 days, also for pinned prompts (the transcript stays).
+pub fn purge_old_audio() {
+    let Ok(dir) = std::fs::read_dir(crate::paths::audio_dir()) else {
+        return;
+    };
+    let max = std::time::Duration::from_millis((KEEP_DAYS * DAY_MS) as u64);
+    for e in dir.flatten() {
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > max);
+        if old {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 /// Where a voice prompt keeps its recording.
@@ -382,6 +463,7 @@ pub fn build(c: &mut Connection, project_id: &str, folder: &Path) -> Res<Prompt>
         note_count: notes.len() as i64,
         duration_ms: None,
         bytes: file_size(&path.to_string_lossy()),
+        has_audio: false,
     };
     let tx = c.transaction().map_err(err)?;
     tx.execute(
@@ -420,9 +502,11 @@ fn prompt_row(r: &rusqlite::Row) -> rusqlite::Result<Prompt> {
         note_count: r.get(10)?,
         duration_ms: r.get(11)?,
         bytes: 0,
+        has_audio: false,
     })
     .map(|mut p| {
         p.bytes = file_size(&p.path);
+        p.has_audio = p.kind == "voice" && audio_path(&p.id).exists();
         p
     })
 }
@@ -472,6 +556,7 @@ pub fn purge_expired(c: &mut Connection) -> Res<usize> {
     for id in &ids {
         delete(c, id)?;
     }
+    purge_old_audio();
     Ok(ids.len())
 }
 
@@ -489,14 +574,18 @@ pub fn delete(c: &mut Connection, id: &str) -> Res<()> {
     let pr = get(c, id)?;
     let voice_files: Vec<String> = {
         let mut s = c
-            .prepare("SELECT a.path FROM attachment a JOIN item i ON a.item_id=i.id WHERE i.used_by=?1 AND i.kind='voice'")
+            .prepare("SELECT a.path, a.base_path FROM attachment a JOIN item i ON a.item_id=i.id WHERE i.used_by=?1 AND i.kind='voice'")
             .map_err(err)?;
         let v = s
-            .query_map([id], |r| r.get(0))
+            .query_map([id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+            })
             .map_err(err)?
-            .collect::<Result<Vec<String>, _>>()
+            .collect::<Result<Vec<_>, _>>()
             .map_err(err)?;
-        v
+        v.into_iter()
+            .flat_map(|(p, b)| std::iter::once(p).chain(b))
+            .collect()
     };
     let tx = c.transaction().map_err(err)?;
     tx.execute("DELETE FROM item WHERE used_by=?1 AND kind='voice'", [id])
@@ -583,6 +672,67 @@ mod tests {
         assert!(active_notes(&c, &p.id).unwrap().is_empty());
         delete(&mut c, &pr.id).unwrap();
         assert_eq!(active_notes(&c, &p.id).unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn markup_keeps_the_original_and_can_be_removed() {
+        let dir = std::env::temp_dir().join(format!("fb-test-{}", db::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = db::open(&dir.join("t.db")).unwrap();
+        let a = db::add_attachment(&c, "shot.png", b"orig", &dir.join("media")).unwrap();
+        let m = db::set_markup(&c, &a.id, "[{}]", b"drawn").unwrap();
+        assert_eq!(m.base_path.as_deref(), Some(a.path.as_str()));
+        assert_eq!(std::fs::read(&m.path).unwrap(), b"drawn");
+        let m2 = db::set_markup(&c, &a.id, "[{},{}]", b"drawn2").unwrap();
+        assert!(!Path::new(&m.path).exists(), "old marked copy removed");
+        assert_eq!(m2.base_path.as_deref(), Some(a.path.as_str()));
+        let back = db::set_markup(&c, &a.id, "", b"").unwrap();
+        assert_eq!(back.path, a.path);
+        assert!(back.base_path.is_none() && back.strokes.is_none());
+        assert!(!Path::new(&m2.path).exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn transcribe_again_rewrites_the_voice_prompt() {
+        let dir = std::env::temp_dir().join(format!("fb-test-{}", db::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut c = db::open(&dir.join("t.db")).unwrap();
+        let p = db::create_project(&c, "Proto", None).unwrap();
+        let a = db::add_attachment(&c, "shot.png", b"png", &dir.join("media")).unwrap();
+        let cap = VoiceCapture {
+            ms: 5_000,
+            kind: "image".into(),
+            file_name: a.file_name.clone(),
+            path: a.path.clone(),
+        };
+        let pr = save_voice(
+            &mut c,
+            &p.id,
+            0,
+            10_000,
+            "live",
+            &[seg(0, "gammel tekst")],
+            &[(a.id.clone(), cap)],
+            &dir.join("none.wav"),
+            &dir.join("out"),
+        )
+        .unwrap();
+        let caps = voice_captures(&c, &pr.id).unwrap();
+        assert_eq!(caps[0].ms, 5_000);
+        let new = replace_transcript(
+            &c,
+            &pr.id,
+            "Whisper (small)",
+            &[seg(0, "ny"), seg(4_000, "tekst")],
+        )
+        .unwrap();
+        assert_eq!(new.path, pr.path);
+        assert!(new
+            .markdown
+            .contains("[00:04] tekst\n![Screenshot at 00:05]"));
+        assert!(new.markdown.contains("Transcript: Whisper (small)"));
         let _ = std::fs::remove_dir_all(dir);
     }
 }
