@@ -3,6 +3,7 @@ import { Icon } from "../../ui/Icon";
 import { L } from "../../ui/labels";
 import { daysLeft } from "../../lib/format";
 import { setState, useStore } from "../../state/store";
+import { openDialog } from "../../state/actions";
 import type { Project, Prompt } from "../../api";
 import { Avatar } from "../shared/Avatar";
 import { PromptDetail, kindLabel } from "./PromptDetail";
@@ -152,6 +153,14 @@ export function PromptsView() {
     <div className={"arch" + (detail ? " det" : "")}>
       <div className="alist" role="list">
         <ProjectFilter all={all} projects={projects} />
+        <button
+          className="btn ghost sm adel"
+          type="button"
+          onClick={() => openDialog({ kind: "delAll", projectId: filter })}
+        >
+          <Icon name="trash" size={14} />
+          {L.prompts.deleteAll}
+        </button>
         {pinned.length > 0 && <h5>{L.prompts.pinned}</h5>}
         {pinned.map((r) => (
           <Row key={r.id} r={r} on={r.id === current.id} />

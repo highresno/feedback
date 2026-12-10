@@ -405,6 +405,16 @@ export async function deletePrompt(id: string) {
   });
 }
 
+/** "Delete all": each prompt is deleted like a single one (notes become active again). */
+export async function deletePrompts(ids: string[]) {
+  setState({ dialog: null, promptDetail: false, promptSel: null });
+  let n = 0;
+  for (const id of ids)
+    if (await attempt(() => api.deletePrompt(id).then(() => true))) n++;
+  await refresh();
+  toast({ title: L.toast.promptsDeleted(n), body: L.toast.promptsDeletedBody });
+}
+
 /** Drag the real prompt file (zip or .md) out of the app, into a chat or a folder. */
 export function dragPrompt(r: Prompt) {
   void attempt(() => api.startDrag([r.path]));

@@ -188,6 +188,7 @@ export const L = {
     keep: (pinned: boolean, days: number) =>
       pinned ? "Pinned, never deleted" : "Deleted in " + plural(days, "day"),
     showFolder: "Show in folder",
+    deleteAll: "Delete all",
     again: "Transcribe again",
     againRunning: (pct: number) => `Transcribing ${Math.round(pct * 100)}%`,
     againDone: "Transcript updated",
@@ -260,6 +261,12 @@ export const L = {
     delPromptVoice:
       "The recording, transcript and screenshots are deleted, and the voice card leaves the chat.",
     delPromptYes: "Delete prompt",
+    delAll: (n: number, project: string | null) =>
+      `Delete ${plural(n, "prompt")}${project ? " in " + project : ""}?`,
+    delAllBody:
+      "Their notes become active again. Voice sessions lose their recording, screenshots and voice card. This can't be undone.",
+    delAllPinned: (n: number) => `Also delete ${plural(n, "pinned prompt")}`,
+    delAllYes: (n: number) => `Delete ${plural(n, "prompt")}`,
     image: "Image",
     locked: "Used in a prompt. Locked.",
     close: "Close",
@@ -320,6 +327,8 @@ export const L = {
     unpinnedBody: (n: string, d: number) =>
       `${n} is deleted ${plural(d, "day")} from now.`,
     promptDeleted: "Prompt deleted",
+    promptsDeleted: (n: number) => plural(n, "prompt") + " deleted",
+    promptsDeletedBody: "Their notes are active again.",
     promptDeletedBody: (p: string) =>
       "Its notes in " + p + " are active again.",
     archived: (p: string) => p + " archived",

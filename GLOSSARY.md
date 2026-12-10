@@ -26,6 +26,7 @@ When Magnus uses a UI word, look it up here to find the code name before touchin
 | All projects | `promptFilter` | `src/features/prompts/PromptsView.tsx` | One-line project filter in Prompts. |
 | n d left | `expiresAt` | `prompts.rs` | 30 days after creation unless pinned. Not: TTL. |
 | Pin / Pinned | `pinned` | `db.rs` | Keeps a prompt until deleted. Not: star. |
+| Delete all | `delAll` dialog, `deletePrompts` | `src/features/shared/Layers.tsx`, `actions.ts` | Deletes the prompts in view (project filter). Pinned stay unless ticked. Same rules as Delete. |
 | Delete | `deletePrompt` | `prompts.rs` | Notes become active again; a voice prompt also removes its voice card. |
 | Voice session | `voiceSession` | `src-tauri/src/voice.rs`, `src/features/voice/` | A recording. Becomes its own prompt. Not: dictation. |
 | Recording / Transcribing / Review | `voiceOverlay`, `phase` | `src/features/voice/VoiceOverlay.tsx` | Full-window blurred view. |

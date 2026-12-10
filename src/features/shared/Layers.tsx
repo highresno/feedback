@@ -2,7 +2,13 @@
 import { L } from "../../ui/labels";
 import { Icon } from "../../ui/Icon";
 import { currentProject, useStore } from "../../state/store";
-import { closeDialog, deleteNotes, deletePrompt } from "../../state/actions";
+import { useState } from "react";
+import {
+  closeDialog,
+  deleteNotes,
+  deletePrompt,
+  deletePrompts,
+} from "../../state/actions";
 import { BuildDialog } from "../build/BuildDialog";
 import {
   IconDialog,
@@ -14,6 +20,50 @@ import { UpdateLayers } from "../updates/UpdateButton";
 import { ContextMenu } from "./ContextMenu";
 import { Dialog } from "./Dialog";
 import { Toast } from "./Toast";
+
+/** Delete all prompts in view. Pinned ones stay unless the box is ticked. */
+function DeleteAllDialog({ projectId }: { projectId: string | null }) {
+  const prompts = useStore((s) => s.prompts);
+  const [withPinned, setWithPinned] = useState(false);
+  const shown = prompts.filter((r) => !projectId || r.projectId === projectId);
+  const pinned = shown.filter((r) => r.pinned).length;
+  const ids = shown.filter((r) => withPinned || !r.pinned).map((r) => r.id);
+  const name = projectId ? (shown[0]?.projectName ?? null) : null;
+  return (
+    <Dialog label={L.dialogs.delAll(ids.length, name)}>
+      <h3>{L.dialogs.delAll(ids.length, name)}</h3>
+      <p>{L.dialogs.delAllBody}</p>
+      {pinned > 0 && (
+        <label className="chkrow">
+          <input
+            type="checkbox"
+            checked={withPinned}
+            onChange={(e) => setWithPinned(e.target.checked)}
+          />
+          {L.dialogs.delAllPinned(pinned)}
+        </label>
+      )}
+      <div className="bn">
+        <button
+          className="btn ghost"
+          type="button"
+          autoFocus
+          onClick={closeDialog}
+        >
+          {L.dialogs.cancel}
+        </button>
+        <button
+          className="btn dangerfill"
+          type="button"
+          disabled={!ids.length}
+          onClick={() => void deletePrompts(ids)}
+        >
+          {L.dialogs.delAllYes(ids.length)}
+        </button>
+      </div>
+    </Dialog>
+  );
+}
 
 function Confirm({
   title,
@@ -101,6 +151,8 @@ function OpenDialog() {
         />
       );
     }
+    case "delAll":
+      return <DeleteAllDialog projectId={d.projectId} />;
     case "viewer":
       return (
         <Dialog

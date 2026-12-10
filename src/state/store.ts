@@ -18,6 +18,8 @@ export type Dialog =
   | { kind: "delNote"; id: string }
   | { kind: "delMany"; ids: string[] }
   | { kind: "delPrompt"; id: string }
+  /** Delete all prompts shown in Prompts (the project filter, or all projects) */
+  | { kind: "delAll"; projectId: string | null }
   | { kind: "settings" }
   | { kind: "viewer"; src: string; locked: boolean };
 
