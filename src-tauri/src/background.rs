@@ -343,16 +343,45 @@ fn watch_clipboard(app: AppHandle) {
             }
             seen.1 = seq;
         }
+        // Let the copying app finish writing all its formats first
+        std::thread::sleep(std::time::Duration::from_millis(250));
         if add_clipboard_image(&app).unwrap_or(false) {
             let _ = app.emit("voice-capture", ());
         }
     });
 }
 
+/// Pixel fingerprints of the images added in this session (start time). The Snipping Tool writes
+/// the clipboard more than once per screenshot, so the same picture is only added once.
+static ADDED: Mutex<(i64, Vec<u64>)> = Mutex::new((0, Vec::new()));
+
+fn fingerprint(png: &[u8]) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let img = image::load_from_memory(png).ok()?.to_rgb8();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    img.dimensions().hash(&mut h);
+    img.as_raw().hash(&mut h);
+    Some(h.finish())
+}
+
+/// Adds the clipboard image as a capture. Ok(true) also when it was already added.
 fn add_clipboard_image(app: &AppHandle) -> Res<bool> {
+    let Some((started, _)) = voice::recording() else {
+        return Ok(false);
+    };
     let Some(png) = platform::clipboard_image_png() else {
         return Ok(false);
     };
+    if let Some(fp) = fingerprint(&png) {
+        let mut added = ADDED.lock().unwrap();
+        if added.0 != started {
+            *added = (started, Vec::new());
+        }
+        if added.1.contains(&fp) {
+            return Ok(true);
+        }
+        added.1.push(fp);
+    }
     let a = with_db(app, |c| {
         db::add_attachment(c, "screenshot.png", &png, &paths::media_dir())
     })?;

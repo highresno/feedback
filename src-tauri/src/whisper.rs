@@ -24,7 +24,9 @@ fn http() -> ureq::Agent {
         .timeout_read(std::time::Duration::from_secs(60))
         .build()
 }
-const RELEASES: &str = "https://api.github.com/repos/ggml-org/whisper.cpp/releases/latest";
+/// The newest releases, pre-releases included: whisper.cpp publishes the Windows binaries on its
+/// build releases (`bNNNN`), while the tagged `v1.x` releases only carry the source code.
+const RELEASES: &str = "https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=30";
 const ASSET: &str = "whisper-bin-x64.zip";
 
 /// Settings store a language name or code; Whisper wants a code.
@@ -142,17 +144,14 @@ fn ensure(model: &str) -> Result<(), String> {
             return Err("Whisper on this PC is only set up automatically on Windows.".into());
         }
         set_dl(0.0, "Finding Whisper");
-        let rel: serde_json::Value = http()
+        let rels: serde_json::Value = http()
             .get(RELEASES)
             .set("User-Agent", UA)
             .call()
             .map_err(|e| format!("Could not reach GitHub to download Whisper: {e}"))?
             .into_json()
             .map_err(|e| e.to_string())?;
-        let url = rel["assets"]
-            .as_array()
-            .and_then(|a| a.iter().find(|x| x["name"] == ASSET))
-            .and_then(|x| x["browser_download_url"].as_str())
+        let url = find_asset(&rels)
             .ok_or("The Whisper download was not found on GitHub.")?
             .to_string();
         let zip = dir.join("whisper-bin.zip");
@@ -184,6 +183,17 @@ fn ensure(model: &str) -> Result<(), String> {
     }
     set_dl(1.0, "Ready");
     Ok(())
+}
+
+/// The download link of the first (newest) release that has the plain Windows x64 build.
+fn find_asset(releases: &serde_json::Value) -> Option<&str> {
+    releases.as_array()?.iter().find_map(|r| {
+        r["assets"]
+            .as_array()?
+            .iter()
+            .find(|x| x["name"] == ASSET)?["browser_download_url"]
+            .as_str()
+    })
 }
 
 fn download(url: &str, dest: &Path, from: f32, to: f32, label: &str) -> Result<(), String> {
@@ -441,5 +451,17 @@ mod tests {
         assert_eq!(lang_code("Norwegian"), "no");
         assert_eq!(lang_code("en"), "en");
         assert_eq!(lang_code("Detect automatically"), "auto");
+    }
+
+    #[test]
+    fn finds_the_windows_build_in_a_build_release() {
+        let rels = serde_json::json!([
+            {"tag_name": "v1.9.5", "assets": [{"name": "whisper-v1.9.5.tar.gz", "browser_download_url": "a"}]},
+            {"tag_name": "b5454", "assets": [
+                {"name": "whisper-blas-bin-x64.zip", "browser_download_url": "b"},
+                {"name": "whisper-bin-x64.zip", "browser_download_url": "c"}
+            ]}
+        ]);
+        assert_eq!(super::find_asset(&rels), Some("c"));
     }
 }
