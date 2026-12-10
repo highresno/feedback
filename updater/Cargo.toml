@@ -5,3 +5,6 @@ edition = "2021"
 description = "Swaps Feedback's exe while the app is closed and rolls back if the new one does not start"
 
 [dependencies]
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading"] }

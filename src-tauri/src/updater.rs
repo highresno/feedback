@@ -510,16 +510,7 @@ pub fn start(app: AppHandle, u: &'static Updater) {
             log.push_str(&e.to_string());
             return fail(&app, u, "build", &target, log);
         }
-        let spawned = cmd(helper.to_string_lossy().as_ref())
-            .args([
-                "--root",
-                &paths::root().to_string_lossy(),
-                "--pid",
-                &std::process::id().to_string(),
-                "--hash",
-                &target,
-            ])
-            .spawn();
+        let spawned = spawn_helper(&helper, &target);
         if spawned.is_err() {
             return fail(
                 &app,
@@ -546,6 +537,39 @@ fn exe_name(base: &str) -> String {
         format!("{base}.exe")
     } else {
         base.to_string()
+    }
+}
+
+/// Starts the helper on its own, so it keeps running after this app exits (also when the app was
+/// started inside a job object that would otherwise close its children with it).
+fn spawn_helper(helper: &Path, target: &str) -> std::io::Result<std::process::Child> {
+    let args = [
+        "--root".to_string(),
+        paths::root().to_string_lossy().into_owned(),
+        "--pid".to_string(),
+        std::process::id().to_string(),
+        "--hash".to_string(),
+        target.to_string(),
+    ];
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, plus CREATE_BREAKAWAY_FROM_JOB when allowed
+        let base = 0x0000_0008 | 0x0000_0200;
+        Command::new(helper)
+            .args(&args)
+            .creation_flags(base | 0x0100_0000)
+            .spawn()
+            .or_else(|_| {
+                Command::new(helper)
+                    .args(&args)
+                    .creation_flags(base)
+                    .spawn()
+            })
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new(helper).args(&args).spawn()
     }
 }
 
