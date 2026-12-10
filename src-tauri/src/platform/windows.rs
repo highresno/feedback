@@ -20,17 +20,24 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     c
 }
 
+/// One OpenAI key shared by all of Magnus's apps (Credential Manager service "Whisper").
 fn key_entry() -> Result<keyring::Entry, String> {
-    keyring::Entry::new("Feedback", "openai-api-key").map_err(|e| e.to_string())
+    keyring::Entry::new("Whisper", "openai-api-key").map_err(|e| e.to_string())
 }
 
-/// The OpenAI API key from Windows Credential Manager.
+/// The OpenAI API key from Windows Credential Manager. A key saved by an older Feedback (its own
+/// entry) is moved to the shared one.
 pub fn api_key() -> Option<String> {
-    key_entry()
-        .ok()?
-        .get_password()
-        .ok()
-        .filter(|k| !k.is_empty())
+    let shared = key_entry().ok()?;
+    if let Some(k) = shared.get_password().ok().filter(|k| !k.is_empty()) {
+        return Some(k);
+    }
+    let old = keyring::Entry::new("Feedback", "openai-api-key").ok()?;
+    let k = old.get_password().ok().filter(|k| !k.is_empty())?;
+    if shared.set_password(&k).is_ok() {
+        let _ = old.delete_credential();
+    }
+    Some(k)
 }
 
 /// Stores the key in Windows Credential Manager. An empty key removes it.
