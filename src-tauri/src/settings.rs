@@ -17,6 +17,7 @@ pub struct Settings {
     pub language: String,
     pub api_fallback: bool,
     pub auto_update: bool,
+    pub start_with_windows: bool,
 }
 
 fn defaults() -> Settings {
@@ -29,6 +30,7 @@ fn defaults() -> Settings {
         language: "no".into(),
         api_fallback: false,
         auto_update: false,
+        start_with_windows: true,
     }
 }
 
@@ -48,6 +50,7 @@ pub fn load(c: &Connection) -> Res<Settings> {
         language: crate::whisper::lang_code(&s("language", d.language)?).into(),
         api_fallback: b("apiFallback", d.api_fallback)?,
         auto_update: b("autoUpdate", d.auto_update)?,
+        start_with_windows: b("startWithWindows", d.start_with_windows)?,
     })
 }
 
@@ -67,6 +70,15 @@ pub fn save(c: &Connection, s: &Settings) -> Res<Settings> {
         c,
         "autoUpdate",
         if s.auto_update { "true" } else { "false" },
+    )?;
+    db::set_setting(
+        c,
+        "startWithWindows",
+        if s.start_with_windows {
+            "true"
+        } else {
+            "false"
+        },
     )?;
     load(c)
 }

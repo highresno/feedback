@@ -407,7 +407,9 @@ export async function saveSettings(patch: Partial<Settings>) {
   setState({ settings: next });
   if (patch.theme) setTheme(patch.theme);
   const saved = await attempt(() => api.saveSettings(next));
-  if (saved) setState({ settings: saved });
+  // Refused (for example a shortcut another app uses): show what is really stored
+  setState({ settings: saved ?? cur });
+  if (!saved && patch.theme) setTheme(cur.theme);
 }
 
 export const toggleSide = () =>

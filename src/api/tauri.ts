@@ -1,7 +1,12 @@
 // The real backend: Tauri commands in src-tauri/src/lib.rs.
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import {
+  getCurrentWindow,
+  currentMonitor,
+  LogicalPosition,
+  LogicalSize,
+} from "@tauri-apps/api/window";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { startDrag } from "@crabnebula/tauri-plugin-drag";
@@ -43,6 +48,8 @@ export const tauriBackend: Backend = {
     useLive: () => invoke("voice_use_live"),
     discard: () => invoke("voice_discard"),
     save: () => invoke("voice_save"),
+    setProject: (projectId) => invoke("voice_set_project", { projectId }),
+    captureClipboard: () => invoke("voice_capture_clipboard"),
   },
   transcriptionInfo: (model) => invoke("transcription_info", { model }),
   whisperDownload: (model) => invoke("whisper_download", { model }),
@@ -57,6 +64,27 @@ export const tauriBackend: Backend = {
     await startDrag({ item: paths, icon: await dragIcon });
   },
   fileUrl: (path) => convertFileSrc(path),
+  on: (event, f) => void listen(event, (e) => f(e.payload as never)),
+  pill: {
+    fit: async (width, height, grow) => {
+      const w = getCurrentWindow();
+      const k = await w.scaleFactor();
+      const pos = (await w.outerPosition()).toLogical(k);
+      const size = (await w.outerSize()).toLogical(k);
+      const x = Math.round(pos.x + size.width / 2 - width / 2);
+      const y = grow === "up" ? pos.y + size.height - height : pos.y;
+      await w.setSize(new LogicalSize(width, height));
+      await w.setPosition(new LogicalPosition(x, y));
+    },
+    inTopHalf: async () => {
+      const w = getCurrentWindow();
+      const m = await currentMonitor();
+      if (!m) return true;
+      const pos = await w.outerPosition();
+      return pos.y - m.position.y < m.size.height / 2;
+    },
+    drag: () => void getCurrentWindow().startDragging(),
+  },
   window: {
     minimize: () => void getCurrentWindow().minimize(),
     toggleMaximize: () => void getCurrentWindow().toggleMaximize(),

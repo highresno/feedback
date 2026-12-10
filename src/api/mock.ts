@@ -184,6 +184,7 @@ let settings: Settings = {
   language: "no",
   apiFallback: false,
   autoUpdate: false,
+  startWithWindows: true,
 };
 
 const promptName = (project: string, t: number) =>
@@ -364,6 +365,7 @@ const idle: VoiceStatus = {
   active: false,
   projectId: "",
   startedAt: 0,
+  origin: "",
   phase: "",
   paused: false,
   elapsedMs: 0,
@@ -465,6 +467,10 @@ function saveVoice(): Prompt {
   v = { ...idle };
   return r;
 }
+
+const mockListeners = new Map<string, ((p: unknown) => void)[]>();
+const mockEmit = (event: string, p?: unknown) =>
+  mockListeners.get(event)?.forEach((f) => f(p));
 
 export const mockBackend: Backend = {
   listProjects: () => wait(projects),
@@ -585,6 +591,7 @@ export const mockBackend: Backend = {
         active: true,
         projectId,
         startedAt: Date.now(),
+        origin: location.hash === "#pill" ? "pill" : "app",
         phase: "recording",
       };
       clock = { acc: 0, since: Date.now() };
@@ -628,6 +635,11 @@ export const mockBackend: Backend = {
       return wait(undefined, 5);
     },
     save: () => wait(saveVoice(), 200),
+    setProject: (projectId) => {
+      v.projectId = projectId;
+      return wait(undefined, 5);
+    },
+    captureClipboard: () => wait(false, 5),
   },
   transcriptionInfo: () =>
     wait({ whisperReady: false, download: idle.download, hasApiKey: false }),
@@ -652,6 +664,15 @@ export const mockBackend: Backend = {
     return wait(undefined);
   },
   fileUrl: (p) => p,
+  on: (event, f) => {
+    const l = mockListeners.get(event) ?? [];
+    mockListeners.set(event, [...l, f as (p: unknown) => void]);
+  },
+  pill: {
+    fit: () => wait(undefined),
+    inTopHalf: () => wait(true),
+    drag() {},
+  },
   window: {
     minimize() {},
     toggleMaximize() {},
@@ -670,3 +691,12 @@ export const mockBackend: Backend = {
     onCancelled() {},
   },
 };
+
+// In a plain browser, /#pill shows the recording pill with a simulated session
+if (typeof location !== "undefined" && location.hash === "#pill")
+  void mockBackend.listProjects().then((p) => {
+    if (p[0])
+      void mockBackend.voice
+        .start(p[0].id)
+        .then(() => mockEmit("voice-changed"));
+  });

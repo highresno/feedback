@@ -37,8 +37,10 @@ When Magnus uses a UI word, look it up here to find the code name before touchin
 | Whisper transcript | `segments`, `source` | `voice.rs` (source: whisper, api, live) | |
 | (no label) | `Segment` | `whisper.rs` | One sentence with its start timecode. |
 | Mark up | `markup` | (step 4) | Red/green pen, arrow, box, circle, text, eraser. Not: annotation. |
-| Record from any app | `recordShortcut` | `settings.rs` | Global shortcut, default Ctrl+Alt+R (step 3). |
-| (recording pill) | `recordPill` | (step 3) | Small movable pill while recording from another app. |
+| Record from any app | `recordShortcut` | `settings.rs`, `background.rs` | Global shortcut, default Ctrl+Alt+R. Records into `lastProject` (the chat opened last). |
+| (recording pill) | `recordPill` | `src/features/voice/RecordPill.tsx`, window `pill` | Small movable always-on-top window while recording from another app. Session `origin = pill`. |
+| (tray) | `tray` | `src-tauri/src/background.rs` | Tray icon and menu. Its texts live in `background.rs` (drawn by Windows, not the web UI). |
+| Start with Windows | `startWithWindows` | `settings.rs`, `platform::set_autostart` | Windows Run key, starts `--hidden` (tray only). |
 | Updates | `updater` | `src-tauri/src/updater.rs`, `src/features/updates/` | Only `main` (decision 0001). No channels in the UI. |
 | Theme | `theme` | `src/ui/theme.ts` | Windows / Light / Dark, in Settings (decision 0003). |
 | Whisper on this PC | `whisper` (engine `local`) | `src-tauri/src/whisper.rs` | whisper-cli.exe + model in `%LOCALAPPDATA%\Feedback\whisper`, downloaded on first use. |

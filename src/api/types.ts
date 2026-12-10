@@ -77,6 +77,7 @@ export interface Settings {
   language: string;
   apiFallback: boolean;
   autoUpdate: boolean;
+  startWithWindows: boolean;
 }
 
 export interface Change {
@@ -141,6 +142,8 @@ export interface VoiceStatus {
   active: boolean;
   projectId: string;
   startedAt: number;
+  /** "app": the overlay in the window; "pill": started with the shortcut from another app */
+  origin: "" | "app" | "pill";
   phase: "" | "recording" | "transcribing" | "review";
   paused: boolean;
   elapsedMs: number;
@@ -201,6 +204,9 @@ export interface Backend {
     useLive(): Promise<void>;
     discard(): Promise<void>;
     save(): Promise<Prompt>;
+    setProject(projectId: string): Promise<void>;
+    /** Ctrl+V of an image: true when the backend took it from the clipboard itself */
+    captureClipboard(): Promise<boolean>;
   };
   transcriptionInfo(model: string): Promise<TranscriptionInfo>;
   whisperDownload(model: string): Promise<void>;
@@ -212,6 +218,16 @@ export interface Backend {
   revealPath(path: string): Promise<void>;
   startDrag(paths: string[]): Promise<void>;
   fileUrl(path: string): string;
+  /** Backend events: voice-start, voice-changed, voice-capture, prompts-changed, pill-done */
+  on<T = unknown>(event: string, f: (payload: T) => void): void;
+  /** The recording pill's own window */
+  pill: {
+    /** Resizes around the window's centre; "up" keeps the bottom edge in place */
+    fit(width: number, height: number, grow: "down" | "up"): Promise<void>;
+    /** True when the pill sits in the top half of its screen */
+    inTopHalf(): Promise<boolean>;
+    drag(): void;
+  };
   window: {
     minimize(): void;
     toggleMaximize(): void;

@@ -13,7 +13,7 @@ Windows desktop app (Tauri 2: React + TypeScript UI in `src/`, Rust core in `src
 - This app has ONE branch: `main`. Magnus's PC updates straight from it (decision 0001). Push only code that passes `npm run check`.
 - First line of every commit = one plain English sentence about what Magnus will notice in the app ("Used notes stay collapsed after a restart"). Commits are the release notes. Rebase, never merge.
 - Never build the full app in the cloud. `npm run check` is enough; his PC builds it.
-- Read `GLOSSARY.md` before naming anything. All visible text lives in `src/ui/labels.ts`.
+- Read `GLOSSARY.md` before naming anything. All visible text lives in `src/ui/labels.ts` (only exception: the tray menu in `background.rs`).
 - Check `COMPONENTS.md` before building UI. Search for existing code before adding anything similar.
 - Code that only works on Windows goes in `src-tauri/src/platform/windows.rs`, with a stub in `other.rs`.
 

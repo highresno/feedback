@@ -14,7 +14,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "=2.6.3", features = [] }
 
 [dependencies]
-tauri = { version = "=2.11.6", features = ["protocol-asset"] }
+tauri = { version = "=2.11.6", features = ["protocol-asset", "tray-icon", "image-png"] }
 tauri-macros = "=2.6.3"
 tauri-codegen = "=2.6.3"
 tauri-plugin = "=2.6.3"
@@ -31,10 +31,14 @@ dirs = "5"
 cpal = "0.15"
 hound = "3"
 ureq = { version = "2", features = ["json"] }
+tauri-plugin-global-shortcut = "=2.3.2"
+tauri-plugin-single-instance = "=2.4.5"
+image = { version = "0.25", default-features = false, features = ["png", "bmp"] }
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5"
 keyring = { version = "3", features = ["windows-native"] }
+winreg = "0.55"
 
 [features]
 # The app is built with plain `cargo build` (setup.ps1 and the updater), not the Tauri CLI,

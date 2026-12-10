@@ -1,5 +1,6 @@
 //! Tauri commands. Each command is a thin wrapper over db.rs, prompts.rs, settings.rs or updater.rs.
 mod audio;
+mod background;
 mod db;
 mod paths;
 mod platform;
@@ -53,7 +54,11 @@ fn update_project(s: S, id: String, patch: ProjectPatch) -> Res<Project> {
 
 #[tauri::command]
 fn list_items(s: S, project_id: String) -> Res<Vec<Item>> {
-    with(&s, |c| db::items(c, &project_id))
+    with(&s, |c| {
+        // The project opened last is where the record shortcut records
+        db::set_setting(c, "lastProject", &project_id)?;
+        db::items(c, &project_id)
+    })
 }
 #[tauri::command]
 fn add_note(s: S, project_id: String, text: String, attachment_ids: Vec<String>) -> Res<Item> {
@@ -202,6 +207,7 @@ fn voice_start(s: S, project_id: String) -> Res<voice::Status> {
     voice::start(
         &project_id,
         voice::Options {
+            origin: "app".into(),
             engine: st.engine,
             model: st.model,
             language: st.language,
@@ -229,8 +235,18 @@ fn voice_remove_capture(s: S, attachment_id: String) -> Res<()> {
     with(&s, |c| db::discard_attachment(c, &attachment_id))
 }
 #[tauri::command]
-fn voice_stop() -> Res<()> {
-    voice::stop()
+fn voice_stop(app: tauri::AppHandle) -> Res<()> {
+    background::stop(&app)
+}
+#[tauri::command]
+fn voice_set_project(s: S, project_id: String) -> Res<()> {
+    with(&s, |c| db::set_setting(c, "lastProject", &project_id))?;
+    voice::set_project(&project_id)
+}
+/// Ctrl+V of an image while recording: true when the backend added it from the clipboard.
+#[tauri::command]
+fn voice_capture_clipboard(app: tauri::AppHandle) -> Res<bool> {
+    background::capture_clipboard(&app)
 }
 #[tauri::command]
 fn voice_use_live() -> Res<()> {
@@ -248,7 +264,11 @@ fn voice_discard(s: S) -> Res<()> {
 }
 /// Saves the reviewed session as a prompt and puts it on the clipboard (text, or the zip file).
 #[tauri::command]
-fn voice_save(app: tauri::AppHandle, s: S) -> Res<Prompt> {
+fn voice_save(app: tauri::AppHandle) -> Res<Prompt> {
+    save_voice_session(&app)
+}
+pub(crate) fn save_voice_session(app: &tauri::AppHandle) -> Res<Prompt> {
+    let s = app.state::<AppState>();
     let f = voice::finish()?;
     let pr = with(&s, |c| {
         let folder = PathBuf::from(settings::load(c)?.prompt_folder);
@@ -280,7 +300,7 @@ fn voice_save(app: tauri::AppHandle, s: S) -> Res<Prompt> {
         )
     })?;
     voice::end();
-    copy_prompt_to_clipboard(&app, &pr)?;
+    copy_prompt_to_clipboard(app, &pr)?;
     Ok(pr)
 }
 #[derive(serde::Serialize)]
@@ -314,8 +334,21 @@ fn get_settings(s: S) -> Res<settings::Settings> {
     with(&s, |c| settings::load(c))
 }
 #[tauri::command]
-fn save_settings(s: S, value: settings::Settings) -> Res<settings::Settings> {
-    with(&s, |c| settings::save(c, &value))
+fn save_settings(
+    app: tauri::AppHandle,
+    s: S,
+    value: settings::Settings,
+) -> Res<settings::Settings> {
+    let before = with(&s, |c| settings::load(c))?;
+    // A shortcut that cannot be used is refused before anything is stored
+    if before.record_shortcut != value.record_shortcut {
+        background::register_shortcut(&app, &value.record_shortcut).inspect_err(|_| {
+            let _ = background::register_shortcut(&app, &before.record_shortcut);
+        })?;
+    }
+    let after = with(&s, |c| settings::save(c, &value))?;
+    background::settings_saved(&app, &before, &after)?;
+    Ok(after)
 }
 
 // ---------- updates ----------
@@ -391,14 +424,29 @@ pub fn run() {
     let _ = prompts::purge_expired(&mut conn);
 
     tauri::Builder::default()
+        // Starting Feedback again (shortcut, Start menu) shows the running one
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            background::show_main(app)
+        }))
+        .plugin(background::shortcut_plugin())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_drag::init())
         .manage(AppState {
             db: Mutex::new(conn),
         })
+        // Closing the window keeps Feedback running in the tray
+        .on_window_event(|w, e| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = e {
+                if w.label() == "main" {
+                    api.prevent_close();
+                    let _ = w.hide();
+                }
+            }
+        })
         .setup(|app| {
             updater::on_start(&UPDATER);
+            background::setup(app.handle())?;
             // Expired prompts are removed every hour while the app runs
             let handle = app.handle().clone();
             std::thread::spawn(move || loop {
@@ -434,6 +482,8 @@ pub fn run() {
             voice_add_capture,
             voice_remove_capture,
             voice_stop,
+            voice_set_project,
+            voice_capture_clipboard,
             voice_use_live,
             voice_discard,
             voice_save,

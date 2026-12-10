@@ -1,4 +1,4 @@
-// Settings: prompt folder, theme, and transcription for voice sessions. The recording shortcut arrives in step 3.
+// Settings: prompt folder, theme, recording shortcut, start with Windows, and transcription.
 import { useEffect, useState } from "react";
 import { api } from "../../api";
 import { L } from "../../ui/labels";
@@ -83,6 +83,70 @@ function ApiKey({ saved }: { saved: boolean }) {
   );
 }
 
+const DEFAULT_SHORTCUT = "Ctrl+Alt+R";
+
+/** "Record from any app": click, then press the new shortcut (Esc cancels). */
+function ShortcutField({ value }: { value: string }) {
+  const [capturing, setCapturing] = useState(false);
+  useEffect(() => {
+    if (!capturing) return;
+    const onKey = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") return setCapturing(false);
+      if (["Control", "Alt", "Shift", "Meta"].includes(e.key)) return;
+      const mods = [
+        e.ctrlKey && "Ctrl",
+        e.altKey && "Alt",
+        e.shiftKey && "Shift",
+        e.metaKey && "Win",
+      ].filter(Boolean) as string[];
+      if (!mods.length) return; // a shortcut needs at least one modifier
+      const key = e.code.startsWith("Key")
+        ? e.code.slice(3)
+        : e.code.startsWith("Digit")
+          ? e.code.slice(5)
+          : e.key.length === 1
+            ? e.key.toUpperCase()
+            : e.key;
+      setCapturing(false);
+      void saveSettings({ recordShortcut: [...mods, key].join("+") });
+    };
+    addEventListener("keydown", onKey, true);
+    return () => removeEventListener("keydown", onKey, true);
+  }, [capturing]);
+  return (
+    <div className="fld">
+      <span>{L.settings.shortcut}</span>
+      <div
+        style={{ display: "flex", gap: "var(--space-2)", alignItems: "center" }}
+      >
+        <button
+          className={"btn sec keyb" + (capturing ? " cap" : "")}
+          type="button"
+          aria-label={L.settings.shortcutChange}
+          onClick={() => setCapturing(!capturing)}
+        >
+          {capturing
+            ? L.settings.shortcutPress
+            : value.split("+").map((k) => <kbd key={k}>{k}</kbd>)}
+        </button>
+        {value !== DEFAULT_SHORTCUT && !capturing && (
+          <button
+            className="btn ghost sm"
+            type="button"
+            onClick={() =>
+              void saveSettings({ recordShortcut: DEFAULT_SHORTCUT })
+            }
+          >
+            {L.settings.shortcutReset}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function SettingsDialog() {
   const s = useStore((x) => x.settings);
   const info = useTranscriptionInfo(s?.model ?? "small");
@@ -133,6 +197,23 @@ export function SettingsDialog() {
             </button>
           ))}
         </div>
+      </div>
+      <ShortcutField value={s.recordShortcut} />
+      <div className="row">
+        <div className="t">
+          <b>{L.settings.startWithWindows}</b>
+          <span>{L.settings.startWithWindowsHint}</span>
+        </div>
+        <button
+          className="tg"
+          type="button"
+          role="switch"
+          aria-checked={s.startWithWindows}
+          aria-label={L.settings.startWithWindows}
+          onClick={() =>
+            void saveSettings({ startWithWindows: !s.startWithWindows })
+          }
+        />
       </div>
       <div className="fld">
         <span>{L.settings.transcription}</span>

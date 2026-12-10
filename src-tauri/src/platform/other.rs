@@ -19,3 +19,15 @@ pub fn api_key() -> Option<String> {
 pub fn set_api_key(_key: &str) -> Result<(), String> {
     Err("Saving the API key only works on Windows for now.".into())
 }
+
+pub fn clipboard_seq() -> u32 {
+    0
+}
+
+pub fn clipboard_image_png() -> Option<Vec<u8>> {
+    None
+}
+
+pub fn set_autostart(_exe: &std::path::Path, _on: bool) -> Result<(), String> {
+    Ok(())
+}

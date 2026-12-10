@@ -417,7 +417,7 @@ export function VoiceOverlay() {
       const files = [...(e.clipboardData?.files ?? [])];
       if (files.length) {
         e.preventDefault();
-        void V.addCaptures(files);
+        void V.addCaptures(files, true);
       }
     };
     addEventListener("paste", onPaste);

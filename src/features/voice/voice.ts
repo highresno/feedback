@@ -102,8 +102,15 @@ export async function removeCapture(id: string) {
 }
 
 /** Ctrl+V or drop while recording: each file is saved, then stamped with the current timecode. */
-export async function addCaptures(files: File[]) {
+export async function addCaptures(files: File[], pasted = false) {
   if (ui.status?.phase !== "recording") return;
+  // A pasted screenshot may already have been added when it was copied (Win+Shift+S)
+  if (
+    pasted &&
+    files.every((f) => f.type.startsWith("image/")) &&
+    (await api.voice.captureClipboard().catch(() => false))
+  )
+    return void (await poll());
   for (const f of files) {
     const a = await attempt(() => api.saveAttachment(f));
     if (a) await attempt(() => api.voice.addCapture(a.id));
@@ -135,11 +142,21 @@ export async function save() {
     });
 }
 
-// A session left open by a reload (dev) is picked up again
+// A session started elsewhere (the shortcut, the pill) or left open by a reload is picked up
 export async function resumeVoice() {
   const s = await api.voice.status().catch(() => null);
   if (s?.active) {
     set({ status: s });
-    timer = window.setInterval(poll, 150);
-  }
+    if (!timer) timer = window.setInterval(poll, 150);
+  } else if (timer) stopPolling(null);
+}
+
+/** The window's side of the record shortcut and the pill. */
+export function initVoiceEvents() {
+  // The shortcut was pressed while Feedback was in front: record here, in the open project
+  api.on("voice-start", () => {
+    if (!getState().dialog) void startVoice();
+  });
+  api.on("voice-changed", () => void resumeVoice());
+  api.on("prompts-changed", () => void refresh());
 }

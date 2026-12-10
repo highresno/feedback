@@ -35,6 +35,8 @@ pub struct Status {
     pub active: bool,
     pub project_id: String,
     pub started_at: i64,
+    /// "app" (the overlay in the window) or "pill" (started with the shortcut from another app)
+    pub origin: String,
     /// "recording", "transcribing" or "review"
     pub phase: String,
     pub paused: bool,
@@ -66,6 +68,7 @@ struct Shared {
 struct Session {
     project_id: String,
     started_at: i64,
+    origin: String,
     engine: String,
     model: String,
     language: String,
@@ -84,6 +87,7 @@ struct Session {
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 
 pub struct Options {
+    pub origin: String,
     pub engine: String,
     pub model: String,
     pub language: String,
@@ -121,6 +125,7 @@ pub fn start(project_id: &str, o: Options) -> Result<Status, String> {
     *g = Some(Session {
         project_id: project_id.into(),
         started_at: crate::db::now_ms(),
+        origin: o.origin,
         engine: o.engine,
         model: o.model,
         language: o.language,
@@ -191,6 +196,7 @@ pub fn status() -> Result<Status, String> {
             active: false,
             project_id: String::new(),
             started_at: 0,
+            origin: String::new(),
             phase: String::new(),
             paused: false,
             elapsed_ms: 0,
@@ -214,6 +220,7 @@ pub fn status() -> Result<Status, String> {
         active: true,
         project_id: s.project_id.clone(),
         started_at: s.started_at,
+        origin: s.origin.clone(),
         phase: sh.phase.clone(),
         paused,
         elapsed_ms: elapsed,
@@ -240,6 +247,37 @@ pub fn set_paused(p: bool) -> Result<(), String> {
         if let Some(r) = &s.recorder {
             r.set_paused(p);
         }
+        Ok(())
+    })
+}
+
+/// The session's start time and origin while it is recording (paused counts as recording).
+pub fn recording() -> Option<(i64, String)> {
+    let g = SESSION.lock().unwrap();
+    let s = g.as_ref()?;
+    s.recorder.as_ref()?;
+    Some((s.started_at, s.origin.clone()))
+}
+
+/// The phase and origin of the running session, if any.
+pub fn phase() -> Option<(String, String, usize)> {
+    let g = SESSION.lock().unwrap();
+    let s = g.as_ref()?;
+    let p = s.shared.lock().unwrap().phase.clone();
+    Some((p, s.origin.clone(), s.captures.len()))
+}
+
+/// The pill hands a session over to the window (Review), or the other way round.
+pub fn set_origin(origin: &str) {
+    if let Some(s) = SESSION.lock().unwrap().as_mut() {
+        s.origin = origin.into();
+    }
+}
+
+/// The project switcher in the recording pill.
+pub fn set_project(project_id: &str) -> Result<(), String> {
+    with(|s| {
+        s.project_id = project_id.into();
         Ok(())
     })
 }
